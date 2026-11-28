@@ -195,8 +195,8 @@ function CartsCard({ status, onStatus }: { status: SetupStatus; onStatus: (statu
   return <section className="ui-card pr-stack pr-connection-wide" aria-labelledby="pr-carts-title">
     <div className="pr-card-heading"><h2 id="pr-carts-title">Carts</h2><Pill badge={status.cartsEnabled ? { label: "On", tone: "success" } : { label: "Off", tone: "neutral" }} /></div>
     {error && <p className="ui-status settings-notice pr-notice" data-tone="error" role="alert">{error}</p>}
-    <label className="pr-choice"><input type="checkbox" role="switch" checked={status.cartsEnabled} disabled={busy} aria-describedby="pr-carts-help" onChange={(event) => void save(event.target.checked)} /><span>Let paired devices use Carts</span></label>
-    <p id="pr-carts-help" className="field-help pr-notice">Carts shows every paired device the team's open orders, with requester names and prices, to fill store carts. It never checks out. Turning this off stops that at once; sending requests is not affected.</p>
+    <label className="pr-choice"><input type="checkbox" role="switch" checked={status.cartsEnabled} disabled={busy} aria-describedby="pr-carts-help" onChange={(event) => void save(event.target.checked)} /><span>Carts is {status.cartsEnabled ? "on" : "off"}</span></label>
+    <p id="pr-carts-help" className="field-help pr-notice">Lets paired devices use Carts. It shows every paired device the team's open orders, with requester names and prices, to fill store carts. It never checks out. Turning this off stops that at once; sending requests is not affected.</p>
   </section>;
 }
 

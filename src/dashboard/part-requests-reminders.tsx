@@ -159,7 +159,7 @@ function SettingsCard({ view, onView }: { view: RemindersView; onView: (view: Re
     <div className="pr-card-heading"><h2 id={`${ids}title`}>Settings</h2></div>
     {result && <Notice notice={result.notice} focusKey={result.key} />}
     <div className="pr-field pr-switch-field">
-      <label className="pr-choice"><input type="checkbox" role="switch" checked={enabled} disabled={busy || (!view.targetVerified && !enabled)} aria-describedby={`${ids}enabled-help`} onChange={(event) => setEnabled(event.target.checked)} /><span>Send stale-request reminders</span></label>
+      <label className="pr-choice"><input type="checkbox" role="switch" checked={enabled} disabled={busy || (!view.targetVerified && !enabled)} aria-describedby={`${ids}enabled-help`} onChange={(event) => setEnabled(event.target.checked)} /><span>Stale-request reminders are {initial.enabled ? "on" : "off"}{enabled !== initial.enabled && <span className="pr-pending"> · Turn {enabled ? "on" : "off"} when you save</span>}</span></label>
       <span id={`${ids}enabled-help`} className="field-help">{view.targetVerified ? "Turning this off stops a run in progress. Sending requests is never affected." : "Check the ordering database for reminders first."}</span>
     </div>
     <div className="pr-field" data-invalid={errors.weekdays ? "true" : undefined}>
