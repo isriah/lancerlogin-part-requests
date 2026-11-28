@@ -4,6 +4,18 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.5.0] - 2026-11-28
+
+Requires LancerLogin Core `>=2.1.0-beta.14 <3.0.0` (module SDK `^1.10.0`). [Release notes](docs/releases/v1.5.0.md).
+
+### Changed
+
+- Stale-request reminders find the member behind each Notion person through Core's people matching (`listNotionPeopleAccounts`), with no Notion request. Until it is set up in Core, pings go to the default recipients.
+
+### Removed
+
+- The People database on the Reminders tab, its check and its member ID column choice. Migration `0006_reminders_people_from_core.sql` drops those columns.
+
 ## [1.4.0] - 2026-11-27
 
 Requires LancerLogin Core `>=2.1.0-beta.13 <3.0.0` (module SDK `^1.9.0`). [Release notes](docs/releases/v1.4.0.md).
