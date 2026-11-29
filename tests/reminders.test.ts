@@ -227,6 +227,21 @@ test("checking the ordering database: through Core's orders binding, with the fo
   assert.equal(h.test.rows<any>("SELECT COUNT(*) AS n FROM audit_log WHERE action='part_requests.reminders_target_verified'")[0].n, 1);
 });
 
+test("upgrading: reminder and ordering columns renamed since they were last checked stay matched through Core's first check", async () => {
+  await setUp();
+  // As on the first run of this version: Core has no matches saved for the database, only Part Requests' own layouts.
+  h.core.state.matches.clear();
+  const { "Reminder sent": sent, "Orderer/Recipient": people, ...rest } = orderingWithReminders().properties;
+  stub.source = { ...orderingWithReminders(), properties: { ...rest, "Last reminded": sent, Requester: people } };
+  // The recipient refresh happens to run Core's first check: it sends the reminders layout's IDs too.
+  await h.runJob();
+  assert.equal((await h.admin("GET", "/status")).body.schemaError, null);
+  assert.deepEqual(h.core.state.matches.get("orders")?.matches.reminderSent?.propertyId, "r@m");
+  const checked = await admin("POST", "/verify", {});
+  assert.equal(checked.status, 200, checked.text);
+  assert.equal(checked.body.targetVerified, true);
+});
+
 test("Created and Reminder sent left unmatched stop reminders only: requests carry on, and matching them lets the tab check", async () => {
   h.core.state.matches.clear();
   const { Created: _created, "Reminder sent": _sent, ...rest } = orderingWithReminders().properties;

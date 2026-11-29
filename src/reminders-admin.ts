@@ -3,7 +3,7 @@
 // matching, set up in Core (Settings > Integrations > Notion), so nothing here chooses or checks a People database. Preview
 // reads Notion and writes nothing anywhere.
 import { installationTimeZone, listNotionPeopleAccounts, type D1Database } from "@lancerlogin/module-sdk/api";
-import { requireAdmin, verifyFailure, type AdminRouteContext } from "./connection.ts";
+import { requireAdmin, savedLayouts, verifyFailure, type AdminRouteContext } from "./connection.ts";
 import { json, object, refuse } from "./http.ts";
 import { AppError, ordersBinding, sameId } from "./notion.ts";
 import { installationId, type Database, type Statement } from "./pairing.ts";
@@ -122,7 +122,7 @@ async function verifyTarget(context: AdminRouteContext, db: Database, actor: str
   if (!await emptyBody(context)) return refuse(400, "validation", "Send an empty body. Reminders always use the ordering database chosen in Core.");
   const settings = await readSettings(db);
   let schema;
-  try { schema = await new RemindersNotion(context.services.notion).readReminderSchema(); }
+  try { schema = await new RemindersNotion(context.services.notion).readReminderSchema(() => savedLayouts(db)); }
   catch (error) { return verifyFailure(error); }
   const changed = !sameId(settings?.dataSourceId, schema.dataSourceId);
   await db.batch([
@@ -149,7 +149,7 @@ async function preview(context: AdminRouteContext, db: Database, now: number) {
   const staleBefore = now - config.staleMinutes * minuteMs; const cooldownBefore = now - config.cooldownMinutes * minuteMs;
   try {
     const notion = new RemindersNotion(context.services.notion);
-    const schema = await notion.readReminderSchema();
+    const schema = await notion.readReminderSchema(() => savedLayouts(db));
     if (!sameId(schema.dataSourceId, config.schema.dataSourceId)) return refuse(409, "target_changed", "The ordering database chosen in Core changed. Check it again for reminders.");
     const { map, source } = await rosterMentions(db, localToday(timeZone, now));
     const page = await notion.staleRequestsPage(schema, new Date(staleBefore).toISOString(), new Date(cooldownBefore).toISOString(), previewPageSize);

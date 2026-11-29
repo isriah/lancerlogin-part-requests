@@ -8,7 +8,7 @@
 // table (SDK 1.12.0), so they may have any names. Core stores the matches by Notion's property and option IDs and reports a
 // column deleted or retyped in Notion as a problem; writes go by those IDs, so renaming a column or an option in Notion
 // changes nothing. Other columns are ignored and never written.
-import type { NotionColumnsCheck, NotionService } from "@lancerlogin/module-sdk/api";
+import type { NotionColumnsCheck, NotionColumnsOptions, NotionService } from "@lancerlogin/module-sdk/api";
 import manifest from "./manifest.ts";
 import { vendorForUrl, vendors } from "./vendors.ts";
 
@@ -42,6 +42,8 @@ export type PropertyMapping = { readonly id: string; readonly type: string; read
 export const orderFields = ["description", "status", "vendor", "team", "recipient", "sku", "url", "quantity", "price", "total"] as const;
 /** Optional columns only reminders use. A problem with them stops reminders, never requests. */
 export const reminderOnlyFields = ["created", "reminderSent"] as const;
+/** Each field of a reminder layout and the manifest column it is matched to. `people` keeps its name, as 1.5's layouts use it. */
+export const reminderColumnIds = { description: "description", status: "status", people: "recipient", created: "created", reminderSent: "reminderSent" } as const;
 export type Field = (typeof orderFields)[number];
 export type Schema = { readonly dataSourceId: string; readonly dataSourceName?: string; readonly databaseId: string; readonly properties: Readonly<Record<Field, PropertyMapping>> };
 export type RequestDraft = {
@@ -63,14 +65,52 @@ export function decodedId(id: unknown): string {
 /** A data source's own title, which is rich text. The database lists the same name, and either may be missing. */
 const sourceTitle = (source: Json): string => Array.isArray(source.title) ? source.title.map((part: Json) => String(part?.plain_text ?? "")).join("") : "";
 
-type Column = { readonly id: string; readonly label: string };
+type Column = { readonly id: string; readonly label: string; readonly options?: readonly { readonly id: string; readonly label: string }[] };
 /** The columns the manifest declares for the ordering database. */
 export const declaredColumns = manifest.notion.bindings.find((binding) => binding.id === ordersBinding)!.columns as readonly Column[];
 export const columnLabel = (id: string) => declaredColumns.find((column) => column.id === id)?.label ?? id;
 
-/** Core's words for the problems on the given columns. Core reports one message per problem, in the same order. */
+/** Core's words for the problems on the given columns: each problem carries its own message. */
 export function columnMessages(check: NotionColumnsCheck, columns: readonly string[]): string[] {
-  return check.problems.flatMap((problem, index) => columns.includes(problem.column) ? [check.messages[index] ?? `Check the ${columnLabel(problem.column)} column.`] : []);
+  return check.problems.flatMap((problem) => columns.includes(problem.column) ? [problem.message || `Check the ${columnLabel(problem.column)} column.`] : []);
+}
+
+/** What Part Requests saved when it last checked the ordering database itself: the orders layout and the reminders layout. */
+export type SavedLayouts = {
+  readonly orders?: { readonly dataSourceId: string; readonly properties: Readonly<Record<string, PropertyMapping>> };
+  readonly reminders?: { readonly dataSourceId: string; readonly properties: Readonly<Record<string, PropertyMapping>> };
+};
+export type KnownColumns = NonNullable<NotionColumnsOptions["known"]>;
+
+/**
+ * The property and option IDs Part Requests recorded before Core matched columns (in its own tables), by manifest column ID,
+ * for Core's first check of the same database: a column or option renamed in Notion since then stays matched on upgrade.
+ * Only layouts of the data source Core has bound count. The orders layout wins where both name a column; reminders add
+ * Created and Reminder sent. Options are the recorded matches, else the declared option found by its name.
+ */
+export function knownColumns(saved: SavedLayouts, dataSourceId: string): KnownColumns | undefined {
+  const known: Record<string, { propertyId: string; options?: Record<string, string> }> = {};
+  const add = (column: string, mapping: PropertyMapping | undefined) => {
+    if (!mapping?.id || known[column]) return;
+    const declared = declaredColumns.find((item) => item.id === column)?.options;
+    const options = declared && Object.fromEntries(declared.flatMap((option) => {
+      const id = mapping.matched?.[option.id] ?? mapping.options?.find((item) => item.name === option.label)?.id;
+      return id ? [[option.id, id]] : [];
+    }));
+    known[column] = { propertyId: mapping.id, ...(options && Object.keys(options).length ? { options } : {}) };
+  };
+  if (saved.orders && sameId(saved.orders.dataSourceId, dataSourceId)) for (const field of orderFields) add(field, saved.orders.properties[field]);
+  if (saved.reminders && sameId(saved.reminders.dataSourceId, dataSourceId)) for (const [field, column] of Object.entries(reminderColumnIds)) add(column, saved.reminders.properties[field]);
+  return Object.keys(known).length ? known : undefined;
+}
+
+/**
+ * Core's column check for `orders`. While Core has no matches saved for the bound database (its binding carries none), the
+ * IDs Part Requests recorded before are passed along (`saved` is read only then), so a rename since then is kept.
+ */
+export async function checkOrdersColumns(notion: NotionService, bound: { readonly dataSourceId: string; readonly columns?: unknown }, saved?: () => Promise<SavedLayouts>): Promise<NotionColumnsCheck> {
+  const known = !bound.columns && saved ? knownColumns(await saved(), bound.dataSourceId) : undefined;
+  return notion.columns(ordersBinding, known ? { known } : undefined);
 }
 
 /**
@@ -244,12 +284,13 @@ export class OrdersNotion {
 
   /**
    * The bound data source's layout from Core's column check (one request), checked against what requests need. Core keeps
-   * each column's match across a rename in Notion, so no earlier layout is needed here.
+   * each column's match across a rename in Notion; `saved` gives the layouts Part Requests recorded before, for Core's first
+   * check (see checkOrdersColumns).
    */
-  async readSchema(): Promise<Schema> {
+  async readSchema(saved?: () => Promise<SavedLayouts>): Promise<Schema> {
     const bound = await this.#call(() => this.#notion.binding(ordersBinding));
     if (!bound) throw new AppError(codeMessages.notion_unbound!, "notion_unbound");
-    return schemaFromColumns(await this.#call(() => this.#notion.columns(ordersBinding)), bound.databaseId, bound.name);
+    return schemaFromColumns(await this.#call(() => checkOrdersColumns(this.#notion, bound, saved)), bound.databaseId, bound.name);
   }
 
   /** One page of workspace members. Bots are left out. */

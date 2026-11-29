@@ -5,7 +5,7 @@
 // The columns reminders need are matched in Core's table with the rest of the ordering database's (SDK 1.12.0); Created and
 // Reminder sent are optional there, since only reminders need them, so reminders refuse to run until both are matched.
 import type { NotionColumnsCheck, NotionService } from "@lancerlogin/module-sdk/api";
-import { AppError, columnLabel, columnMessages, decodedId, matchedProperty, notionFailure, ordersBinding, reminderOnlyFields, validPageUrl, type Choice, type PropertyMapping } from "./notion.ts";
+import { AppError, checkOrdersColumns, columnLabel, columnMessages, decodedId, matchedProperty, notionFailure, ordersBinding, reminderColumnIds, reminderOnlyFields, validPageUrl, type Choice, type PropertyMapping, type SavedLayouts } from "./notion.ts";
 
 type Json = Record<string, any>;
 
@@ -16,8 +16,7 @@ export type ReminderSchema = {
   readonly dataSourceId: string; readonly databaseId: string; readonly dataSourceName?: string;
   readonly properties: Readonly<Record<ReminderField, PropertyMapping>>; readonly statuses: ReminderStatuses;
 };
-/** Each reminder field and the manifest column it is matched to. `people` keeps its name, as layouts saved by 1.5 use it. */
-const reminderColumns: Readonly<Record<ReminderField, string>> = { description: "description", status: "status", people: "recipient", created: "created", reminderSent: "reminderSent" };
+const reminderColumns: Readonly<Record<ReminderField, string>> = reminderColumnIds;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isUuid = (value: unknown): value is string => typeof value === "string" && uuidPattern.test(value);
@@ -123,11 +122,14 @@ export class RemindersNotion {
     catch (error) { throw notionFailure(this.#notion, error) ?? error; }
   }
 
-  /** The ordering database's layout as reminders need it, from Core's column check (one request). */
-  async readReminderSchema(): Promise<ReminderSchema> {
+  /**
+   * The ordering database's layout as reminders need it, from Core's column check (one request). `saved` gives the layouts
+   * Part Requests recorded before, for Core's first check, so a column renamed since then stays matched.
+   */
+  async readReminderSchema(saved?: () => Promise<SavedLayouts>): Promise<ReminderSchema> {
     const bound = await this.#call(0, () => this.#notion.binding(ordersBinding));
     if (!bound) throw new AppError("An Admin has not chosen the ordering database for Part Requests yet.", "notion_unbound");
-    const check = await this.#call(1, () => this.#notion.columns(ordersBinding));
+    const check = await this.#call(1, () => checkOrdersColumns(this.#notion, bound, saved));
     return reminderSchemaFromColumns(check, bound.databaseId, bound.name);
   }
 

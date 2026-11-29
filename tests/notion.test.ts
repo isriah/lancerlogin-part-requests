@@ -76,6 +76,37 @@ test("a column and options renamed in Notion still work: Core keeps the matches 
   assert.throws(() => layoutOf(renamed), (error: unknown) => error instanceof AppError && error.code === "schema" && /Orderer\/Recipient/.test(error.message) && /Qty/.test(error.message));
 });
 
+test("upgrading: Core has nothing saved, so the IDs Part Requests recorded before keep renamed columns and options matched", async () => {
+  // What 1.5 saved when it verified, by its own exact-name check (no option matches recorded then).
+  const recorded = schema();
+  const legacy: Schema = { ...recorded, properties: Object.fromEntries(Object.entries(recorded.properties).map(([field, { matched: _, ...mapping }]) => [field, mapping])) as Schema["properties"] };
+  const renamed = dataSource();
+  renamed.properties.Requester = renamed.properties["Orderer/Recipient"]; delete renamed.properties["Orderer/Recipient"];
+  renamed.properties.Quantity = renamed.properties.Qty; delete renamed.properties.Qty;
+  renamed.properties.Status.status.options[1].name = "Needs details";
+  stub.source = renamed;
+  // Without them, Core's exact names cannot find the renamed columns.
+  await rejects(client().readSchema(), { code: "schema" });
+  assert.equal(core.state.matches.get("orders"), undefined);
+  let reads = 0;
+  const saved = async () => { reads += 1; return { orders: legacy }; };
+  const mapped = await client().readSchema(saved);
+  assert.equal(mapped.properties.recipient.id, "a:b");
+  assert.equal(mapped.properties.quantity.id, "qtyy");
+  assert.deepEqual(mapped.properties.status.matched, { normal: "normal", incomplete: "incomplete" }, "a renamed option too, from the ID recorded under its old name");
+  assert.deepEqual(core.state.known.at(-1)?.recipient, { propertyId: "a:b" });
+  assert.deepEqual(core.state.known.at(-1)?.status, { propertyId: "st%40t", options: { normal: "normal", incomplete: "incomplete" } });
+  assert.ok(core.state.matches.get("orders"), "and Core keeps the matches");
+  // Once Core has matches, the recorded IDs are not read or sent again.
+  await client().readSchema(saved);
+  assert.equal(reads, 1);
+  assert.equal(core.state.known.at(-1), undefined);
+  // A layout recorded for another data source is never sent.
+  core.state.matches.clear();
+  await client().readSchema(async () => ({ orders: { ...legacy, dataSourceId: otherDataSourceId } })).catch(() => undefined);
+  assert.equal(core.state.known.at(-1), undefined);
+});
+
 test("a column deleted in Notion is a schema problem that stops requests, in Core's words; another database starts again from names", async () => {
   await client().readSchema();
   const deleted = dataSource(); delete deleted.properties.SKU;
@@ -101,7 +132,8 @@ test("reminder columns: a problem with Created or Reminder sent stops reminders,
   const deleted = { ...withReminders, properties: rest };
   // Matched once and then deleted: Core reports it, requests carry on, reminders stop.
   const check = checkColumns("orders", deleted, saved) as any;
-  assert.deepEqual(check.problems, [{ column: "reminderSent", code: "missing" }]);
+  assert.deepEqual(check.problems.map(({ column, code }: any) => ({ column, code })), [{ column: "reminderSent", code: "missing" }]);
+  assert.match(check.problems[0].message, /Reminder sent was deleted/, "each problem carries its own words");
   assert.equal(schemaFromColumns(check, databaseId).properties.sku.id, "skuu");
   assert.throws(() => reminderSchemaFromColumns(check, databaseId), (error: unknown) => error instanceof AppError && error.code === "schema" && /Reminder sent was deleted/.test(error.message));
   // Never matched (optional, so no problem for Core): reminders say what to match.

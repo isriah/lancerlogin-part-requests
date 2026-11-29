@@ -11,7 +11,7 @@
 // These routes live under /module-setup, not /admin: Core refuses /admin/<module> until setup is complete, and they are how
 // setup completes. Core keeps /module-setup open to Admins afterwards.
 import type { NotionBinding, NotionService, NotionServiceStatus } from "@lancerlogin/module-sdk/api";
-import { AppError, OrdersNotion, ordersBinding, sameId, type Schema } from "./notion.ts";
+import { AppError, OrdersNotion, ordersBinding, sameId, type SavedLayouts, type Schema } from "./notion.ts";
 import { object, refuse, json } from "./http.ts";
 import { installationId, maximumDevicesPerMember, type Database, type Statement } from "./pairing.ts";
 
@@ -46,6 +46,21 @@ export const parseSchema = (row: ConnectionRow | null): Schema | undefined => {
   if (!row?.schemaJson) return undefined;
   try { return JSON.parse(row.schemaJson) as Schema; } catch { return undefined; }
 };
+
+/**
+ * The layouts Part Requests saved when it checked the ordering database itself (1.5 and earlier, or since): the orders layout
+ * and the reminders layout. Read only for Core's first column check, whose `known` IDs they become.
+ */
+export async function savedLayouts(db: Database): Promise<SavedLayouts> {
+  const [orders, reminders] = await Promise.all([
+    readConnection(db),
+    db.prepare("SELECT schema_json AS schemaJson FROM part_requests_reminder_settings WHERE installation_id=?").bind(installationId).first<{ schemaJson: string | null }>(),
+  ]);
+  let reminderLayout: SavedLayouts["reminders"];
+  try { reminderLayout = reminders?.schemaJson ? JSON.parse(reminders.schemaJson) : undefined; } catch { reminderLayout = undefined; }
+  const ordersLayout = parseSchema(orders);
+  return { ...(ordersLayout?.properties ? { orders: ordersLayout } : {}), ...(reminderLayout?.properties ? { reminders: reminderLayout } : {}) };
+}
 
 // ---- Moving a 1.1 token into Core
 
@@ -239,7 +254,7 @@ async function verify(context: AdminRouteContext, db: Database, actor: string, n
   const blocked = coreBlocker(core);
   if (blocked) return refuse(409, blocked.code, blocked.message);
   let schema: Schema;
-  try { schema = await new OrdersNotion(context.services.notion).readSchema(); }
+  try { schema = await new OrdersNotion(context.services.notion).readSchema(() => savedLayouts(db)); }
   catch (error) { return verifyFailure(error); }
   await db.batch([siteStatement(db, site, now), ...connectionStatements(db, schema, actor, now)]);
   return status(context, db, now);

@@ -1,7 +1,7 @@
 // The refresh job: re-reads the database's layout through Core's column check, then workspace members, then people named on existing requests, then any
 // missing names. It makes one Notion call per scheduler slice and keeps its place in the database, which is what Workers
 // Free's 10 ms CPU limit asks of a job. Every module write pokes jobs, so it first checks whether a run is due.
-import { adoptLegacyToken, clearRefusal, insertRefused, parseSchema, readConnection, readCore, recordRefusal, type ConnectionRow, type NotionServices } from "./connection.ts";
+import { adoptLegacyToken, clearRefusal, insertRefused, parseSchema, readConnection, readCore, recordRefusal, savedLayouts, type ConnectionRow, type NotionServices } from "./connection.ts";
 import { AppError, OrdersNotion, sameId, type Person, type Schema } from "./notion.ts";
 import { installationId, type Database } from "./pairing.ts";
 
@@ -53,7 +53,7 @@ const finishRun = (db: Database, now: number, error: string | null, retryMs: num
 async function slice(db: Database, refresh: Refresh, connection: ConnectionRow, schema: Schema, client: OrdersNotion, now: number): Promise<boolean> {
   if (refresh.step === "idle" || refresh.step === "schema") {
     try {
-      const fresh = await client.readSchema();
+      const fresh = await client.readSchema(() => savedLayouts(db));
       await db.batch([
         db.prepare("UPDATE part_requests_notion SET schema_json=?,schema_error=NULL WHERE installation_id=? AND data_source_id=?").bind(JSON.stringify(fresh), installationId, connection.dataSourceId),
         setState(db, "users", null, 0),
