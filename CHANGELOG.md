@@ -4,6 +4,14 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.5.1] - 2026-11-28
+
+Requires LancerLogin Core `>=2.1.0-beta.14 <3.0.0` (module SDK `^1.10.0`). [Release notes](docs/releases/v1.5.1.md).
+
+### Changed
+
+- The **Stale-request reminders** switch on the Reminders tab and the **Carts** switch on the Connection tab name their saved state ("… are on", "… is off"). The reminders switch also names a change waiting for **Save settings**.
+
 ## [1.5.0] - 2026-11-28
 
 Requires LancerLogin Core `>=2.1.0-beta.14 <3.0.0` (module SDK `^1.10.0`). [Release notes](docs/releases/v1.5.0.md).
