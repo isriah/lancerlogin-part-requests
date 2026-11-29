@@ -16,7 +16,8 @@ export type LastRun = {
 };
 export type RemindersView = {
   readonly settings: ReminderSettings;
-  readonly core: { readonly connected: boolean; readonly capabilities: { readonly comment: string; readonly update: string }; readonly ordersBound: boolean };
+  /** `reminderColumns`: Created and Reminder sent are matched in Core's column table for the ordering database. */
+  readonly core: { readonly connected: boolean; readonly capabilities: { readonly comment: string; readonly update: string }; readonly ordersBound: boolean; readonly reminderColumns: boolean };
   readonly target: { readonly dataSourceName: string | null; readonly verifiedMs: number | null; readonly schemaError: string | null; readonly current: boolean } | null;
   readonly targetVerified: boolean;
   /** Core's people matching: whether it is set up in Core, and how many People rows match a member. */
@@ -107,3 +108,11 @@ export function peopleMatchingState(people: RemindersView["people"]): string {
 
 /** Said under a days field while its value is a testing threshold in minutes, which the days field cannot show. */
 export const testingThresholdNote = (minutes: number) => `Using the testing threshold under Advanced: ${durationLabel(minutes)}.`;
+
+/** Where an Admin matches the ordering database's columns, Created and Reminder sent among them. */
+export const connectionSectionPath = "/settings/part-requests?section=connection";
+/** Shown while Created or Reminder sent is not matched: reminders need both, requests neither. */
+export const reminderColumnsNote = "Reminders need the Created (created time) and Reminder sent (date) columns. Match them in the ordering database's column table on the Connection tab, or have Core create them there; requests work without them.";
+
+/** Whether the tab should check the layout by itself: Core reports both reminder columns matched and nothing is checked yet. */
+export const shouldAutoCheck = (view: Pick<RemindersView, "core" | "targetVerified">) => view.core.connected && view.core.ordersBound && view.core.reminderColumns && !view.targetVerified;

@@ -1,14 +1,15 @@
 // Settings > Part Requests > Reminders, Admin only: stale-request reminders. Reminders always use the ordering database chosen
-// on the Connection tab; this tab checks its layout for reminders, says whether Core's people matching (set up in Core) is in
+// on the Connection tab, where Created and Reminder sent are matched in Core's column table with the other columns; this tab
+// checks the layout for reminders (by itself once Core reports both matched), says whether Core's people matching (set up in Core) is in
 // use, places Core's field for the name Notion shows on reminder comments, holds the schedule and thresholds, previews a run
 // without sending anything, and shows the last run.
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { NotionCommentNameField } from "@lancerlogin/module-sdk/dashboard";
 import { errorText, request, RequestError } from "./part-requests-http.ts";
 import { formatDateTime, integrationsLabel, integrationsPath, notionPageLink } from "./part-requests-model.ts";
 import {
-  daysToMinutes, durationLabel, lastRunSummary, minutesToDays, peopleMatchingState, reminderProblemText, remindersBadge, remindersRoute, scheduleText, skipText, stepText, testingThreshold, testingThresholdNote,
-  unpingedText, weekdayNames, type PreviewResult, type RemindersView, type RequestLink,
+  connectionSectionPath, daysToMinutes, durationLabel, lastRunSummary, minutesToDays, peopleMatchingState, reminderColumnsNote, reminderProblemText, remindersBadge, remindersRoute, scheduleText,
+  shouldAutoCheck, skipText, stepText, testingThreshold, testingThresholdNote, unpingedText, weekdayNames, type PreviewResult, type RemindersView, type RequestLink,
 } from "./part-requests-reminders-model.ts";
 import { Field, fieldAria, LoadState, Notice, Pill, type NoticeValue } from "./part-requests-ui";
 
@@ -58,6 +59,14 @@ function StatusCard({ view, onView, reload }: { view: RemindersView; onView: (vi
   // One primary button per row, and never a disabled one: the next step an Admin should take.
   const primary: "verify" | "run" | "" = !view.targetVerified ? (canCheck ? "verify" : "") : canSend ? "run" : "";
   const buttonClass = (kind: "verify" | "preview" | "run") => `ui-button${primary === kind ? " ui-button--primary" : ""}`;
+  // Core reports Created and Reminder sent matched and the layout is not checked yet: check it now, once per change in Core.
+  const tried = useRef("");
+  const checkKey = `${view.target?.current ?? ""}:${view.target?.verifiedMs ?? ""}:${view.core.reminderColumns}`;
+  useEffect(() => {
+    if (!shouldAutoCheck(view) || busy || tried.current === checkKey) return;
+    tried.current = checkKey;
+    void act("verify");
+  }, [checkKey, busy]);
 
   async function act(kind: "verify" | "preview" | "run") {
     if (busy) return;
@@ -82,6 +91,7 @@ function StatusCard({ view, onView, reload }: { view: RemindersView; onView: (vi
     <div className="pr-card-heading"><h2 id={`${ids}title`}>Stale-request reminders</h2><Pill badge={remindersBadge(view)} /></div>
     <p className="field-help pr-notice">On the chosen days, every Incomplete Request in the ordering database older than the threshold gets a Notion comment mentioning its Orderer/Recipient and a Discord message pinging them, then its Reminder sent date is set so it is not reminded again until the cooldown passes. Requests themselves are never changed or ordered.</p>
     <p className="field-help pr-notice">Who to ping comes from LancerLogin's people matching, set up in <a href={integrationsPath}>{integrationsLabel}</a>: {peopleMatchingState(view.people)}.</p>
+    {view.core.ordersBound && !view.core.reminderColumns && <p className="field-help pr-notice">{reminderColumnsNote} <a href={connectionSectionPath}>Open the Connection tab</a>.</p>}
     {problem && <Notice notice={{ tone: "error", content: problem }} />}
     {view.target?.schemaError && <Notice notice={{ tone: "error", content: view.target.schemaError }} />}
     {(comment === "refused" || update === "refused") && <Notice notice={{ tone: "warning", content: `Core's Notion connection lacks ${[comment === "refused" ? "Insert comments" : "", update === "refused" ? "Update content" : ""].filter(Boolean).join(" and ")}. Turn ${comment === "refused" && update === "refused" ? "them" : "it"} on in the connection's Capabilities in Notion's integration settings.` }} />}
@@ -93,7 +103,8 @@ function StatusCard({ view, onView, reload }: { view: RemindersView; onView: (vi
       <div><dt>Threshold and cooldown</dt><dd>{durationLabel(view.settings.staleMinutes)}, then {durationLabel(view.settings.cooldownMinutes)}</dd></div>
     </dl>
     <div className="module-actions pr-actions">
-      <button className={buttonClass("verify")} type="button" disabled={!canCheck} onClick={() => void act("verify")}>{busy === "verify" ? "Checking..." : view.targetVerified ? "Check again" : "Check ordering database"}</button>
+      {/* Only until the layout is checked: afterwards each run checks it again, and a change in Core's table is checked by itself. */}
+      {(!view.targetVerified || busy === "verify") && <button className={buttonClass("verify")} type="button" disabled={!canCheck} onClick={() => void act("verify")}>{busy === "verify" ? "Checking..." : "Check ordering database"}</button>}
       <button className={buttonClass("preview")} type="button" disabled={!canPreview} onClick={() => void act("preview")}>{busy === "preview" ? "Reading Notion..." : "Preview"}</button>
       <button className={buttonClass("run")} type="button" disabled={!canSend} onClick={() => void act("run")}>{busy === "run" ? "Starting..." : "Send reminders now"}</button>
     </div>

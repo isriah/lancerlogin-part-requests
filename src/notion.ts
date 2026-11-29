@@ -3,7 +3,13 @@
 // never sees the token. Traps the extension's live-tested client recorded, still kept here: property IDs must be compared
 // decoded; `filter_properties` silently returns rows without the property; `/users` leaves out guests; a page is created
 // with properties only.
-import type { NotionService } from "@lancerlogin/module-sdk/api";
+//
+// The columns requests need are declared in the manifest, and an Admin matches them to the database's own columns in Core's
+// table (SDK 1.12.0), so they may have any names. Core stores the matches by Notion's property and option IDs and reports a
+// column deleted or retyped in Notion as a problem; writes go by those IDs, so renaming a column or an option in Notion
+// changes nothing. Other columns are ignored and never written.
+import type { NotionColumnsCheck, NotionService } from "@lancerlogin/module-sdk/api";
+import manifest from "./manifest.ts";
 import { vendorForUrl, vendors } from "./vendors.ts";
 
 /** The one Notion database this plugin uses, as declared in the manifest's `notion.bindings`. */
@@ -26,25 +32,21 @@ export class AppError extends Error {
 type Json = Record<string, any>;
 export type Person = { readonly id: string; readonly name: string };
 export type Choice = { readonly id: string; readonly name: string };
-export type PropertyMapping = { readonly id: string; readonly type: string; readonly options?: readonly Choice[] };
-export type Field = "description" | "status" | "vendor" | "team" | "recipient" | "sku" | "url" | "quantity" | "price" | "total";
+/**
+ * One matched column: Notion's property ID and type, the options the database has now (as Notion names them), and for a
+ * column whose options the manifest declares, Notion's option ID by the plugin's option ID (`matched`). A layout saved by
+ * 1.5 or earlier has no `matched`; its options are then found by name until the next check saves a new layout.
+ */
+export type PropertyMapping = { readonly id: string; readonly type: string; readonly options?: readonly Choice[]; readonly matched?: Readonly<Record<string, string>> };
+/** The columns requests use, by the IDs declared in the manifest. */
+export const orderFields = ["description", "status", "vendor", "team", "recipient", "sku", "url", "quantity", "price", "total"] as const;
+/** Optional columns only reminders use. A problem with them stops reminders, never requests. */
+export const reminderOnlyFields = ["created", "reminderSent"] as const;
+export type Field = (typeof orderFields)[number];
 export type Schema = { readonly dataSourceId: string; readonly dataSourceName?: string; readonly databaseId: string; readonly properties: Readonly<Record<Field, PropertyMapping>> };
 export type RequestDraft = {
   readonly description: string; readonly status: string; readonly url: string; readonly sku: string; readonly team: string;
   readonly recipient: string; readonly quantity: number | null; readonly price: number | null; readonly currencyConfirmed: boolean;
-};
-
-const fields: Readonly<Record<Field, { readonly name: string; readonly types: readonly string[] }>> = {
-  description: { name: "Item Description", types: ["title"] },
-  status: { name: "Status", types: ["status", "select"] },
-  vendor: { name: "Vendor", types: ["select"] },
-  team: { name: "Team", types: ["select", "multi_select"] },
-  recipient: { name: "Orderer/Recipient", types: ["people"] },
-  sku: { name: "SKU", types: ["rich_text"] },
-  url: { name: "Product URL", types: ["url"] },
-  quantity: { name: "Qty", types: ["number"] },
-  price: { name: "Unit Price", types: ["number"] },
-  total: { name: "Extension", types: ["formula", "rollup"] },
 };
 
 const notionHosts = ["notion.so", "notion.com", "notion.site"];
@@ -61,26 +63,53 @@ export function decodedId(id: unknown): string {
 /** A data source's own title, which is rich text. The database lists the same name, and either may be missing. */
 const sourceTitle = (source: Json): string => Array.isArray(source.title) ? source.title.map((part: Json) => String(part?.plain_text ?? "")).join("") : "";
 
+type Column = { readonly id: string; readonly label: string };
+/** The columns the manifest declares for the ordering database. */
+export const declaredColumns = manifest.notion.bindings.find((binding) => binding.id === ordersBinding)!.columns as readonly Column[];
+export const columnLabel = (id: string) => declaredColumns.find((column) => column.id === id)?.label ?? id;
+
+/** Core's words for the problems on the given columns. Core reports one message per problem, in the same order. */
+export function columnMessages(check: NotionColumnsCheck, columns: readonly string[]): string[] {
+  return check.problems.flatMap((problem, index) => columns.includes(problem.column) ? [check.messages[index] ?? `Check the ${columnLabel(problem.column)} column.`] : []);
+}
+
 /**
- * Match a data source's properties to the expected layout. `previous` keeps a field mapped across a rename in Notion, and
- * `listedName` is the name the database gave this data source, for the Admin pages.
+ * One matched column from Core's check, or undefined when it is not matched. The options are read from the data source Core
+ * returned with the check, so they carry Notion's current names, and options the manifest does not declare (RUSH, a team) too.
  */
-export function mapSchema(source: Json, databaseId: string, previous?: Schema, listedName?: string): Schema {
+export function matchedProperty(check: NotionColumnsCheck, column: string): PropertyMapping | undefined {
+  const match = check.matches[column];
+  if (!match) return undefined;
+  const property = (Object.values((check.source as Json)?.properties ?? {}) as Json[]).find((item) => decodedId(item?.id) === decodedId(match.propertyId));
+  const listed = property?.[match.type]?.options;
+  const options = Array.isArray(listed) ? listed.map((option: Json) => ({ id: String(option.id), name: String(option.name) })) as Choice[] : undefined;
+  const matched = match.options ? Object.fromEntries(Object.entries(match.options).map(([id, option]) => [id, option.id])) : undefined;
+  return { id: match.propertyId, type: match.type, ...(options ? { options } : {}), ...(matched ? { matched } : {}) };
+}
+
+/**
+ * The ordering database's layout from Core's column check. Any problem Core reports on a column requests use stops them, in
+ * Core's words; a problem with Created or Reminder sent stops only reminders. Core does not know that Team needs an option
+ * to choose, so that is checked here. `listedName` is the name the database gave this data source, for the Admin pages.
+ */
+export function schemaFromColumns(check: NotionColumnsCheck, databaseId: string, listedName?: string): Schema {
+  const problems = columnMessages(check, orderFields);
+  if (problems.length) throw new AppError(`${problems.join(" ")} Match the ordering database's columns on the Connection tab; nothing was changed in Notion.`, "schema");
   const properties = {} as Record<Field, PropertyMapping>;
-  const values = Object.values(source.properties ?? {}) as Json[];
-  for (const [field, expected] of Object.entries(fields) as [Field, (typeof fields)[Field]][]) {
-    const old = previous?.properties[field];
-    const property = (old && values.find((item) => decodedId(item.id) === decodedId(old.id))) || source.properties?.[expected.name];
-    if (!property || !expected.types.includes(property.type)) throw new AppError(`Notion property "${expected.name}" must exist with type ${expected.types.join(" or ")}. Check the source database; no properties were changed.`, "schema");
-    const options = property[property.type]?.options?.map((option: Json) => ({ id: String(option.id), name: String(option.name) })) as Choice[] | undefined;
-    properties[field] = { id: String(property.id), type: String(property.type), ...(options ? { options } : {}) };
+  for (const field of orderFields) {
+    const property = matchedProperty(check, field);
+    if (!property) throw new AppError(`Match the ${columnLabel(field)} column of the ordering database on the Connection tab.`, "schema");
+    properties[field] = property;
   }
-  for (const status of [statusNormal, statusIncomplete]) if (!properties.status.options?.some((option) => option.name === status)) throw new AppError(`Add or restore the existing "${status}" status in Notion before connecting.`, "schema");
-  const missing = vendors.filter((vendor) => !properties.vendor.options?.some((option) => option.name === vendor.label));
-  if (missing.length) throw new AppError(`Vendor options missing from Notion: ${missing.map((vendor) => vendor.label).join(", ")}. Select the team's ordering database with all ${vendors.length} vendor options.`, "schema");
-  if (!properties.team.options?.length) throw new AppError("The Team property needs at least one existing option.", "schema");
-  const name = (listedName || sourceTitle(source) || previous?.dataSourceName || "").trim().slice(0, 200);
+  if (!properties.team.options?.length) throw new AppError(`The ${columnLabel("team")} column needs at least one existing option.`, "schema");
+  const source = check.source as Json;
+  const name = (listedName || sourceTitle(source) || "").trim().slice(0, 200);
   return { dataSourceId: String(source.id), ...(name ? { dataSourceName: name } : {}), databaseId, properties };
+}
+
+/** The option to write for one of the plugin's declared options: Core's match, else (a layout saved by 1.5) by its name. */
+export function writtenOption(property: PropertyMapping, id: string, name: string): string | undefined {
+  return property.matched?.[id] ?? property.options?.find((option) => option.name === name)?.id;
 }
 
 const draftKeys = new Set(["description", "status", "url", "sku", "team", "recipient", "quantity", "price", "currencyConfirmed"]);
@@ -129,13 +158,14 @@ export function pageProperties(draft: RequestDraft, schema: Schema): Json {
   const rich = (value: string) => [{ type: "text", text: { content: value.trim() } }];
   const choice = (property: PropertyMapping, id: string) => ({ [property.type]: property.type === "multi_select" ? [{ id }] : { id } });
   const vendor = vendorForUrl(draft.url);
-  const vendorOption = map.vendor.options?.find((option) => option.name === vendor?.label);
-  const status = map.status.options?.find((option) => option.name === draft.status);
+  const vendorOption = vendor && writtenOption(map.vendor, vendor.id, vendor.label);
+  const statusKey = draft.status === statusNormal ? "normal" : draft.status === statusIncomplete ? "incomplete" : undefined;
+  const status = statusKey && writtenOption(map.status, statusKey, draft.status);
   if (!vendorOption || !status) throw new AppError("Notion options changed. An Admin needs to check the connection.", "schema");
   const properties: Json = {
     [map.description.id]: { title: rich(draft.description) },
-    [map.status.id]: choice(map.status, status.id),
-    [map.vendor.id]: choice(map.vendor, vendorOption.id),
+    [map.status.id]: choice(map.status, status),
+    [map.vendor.id]: choice(map.vendor, vendorOption),
     [map.url.id]: { url: draft.url.trim() },
   };
   if (draft.team) properties[map.team.id] = choice(map.team, draft.team);
@@ -213,14 +243,13 @@ export class OrdersNotion {
   }
 
   /**
-   * The bound data source's layout, checked against what requests need. `previous` keeps a field mapped across a rename in
-   * Notion, and only applies when it describes the same data source.
+   * The bound data source's layout from Core's column check (one request), checked against what requests need. Core keeps
+   * each column's match across a rename in Notion, so no earlier layout is needed here.
    */
-  async readSchema(previous?: Schema): Promise<Schema> {
-    const source = await this.#call(() => this.#notion.dataSource(ordersBinding));
+  async readSchema(): Promise<Schema> {
     const bound = await this.#call(() => this.#notion.binding(ordersBinding));
     if (!bound) throw new AppError(codeMessages.notion_unbound!, "notion_unbound");
-    return mapSchema(source, bound.databaseId, previous && sameId(previous.dataSourceId, source.id) ? previous : undefined, bound.name);
+    return schemaFromColumns(await this.#call(() => this.#notion.columns(ordersBinding)), bound.databaseId, bound.name);
   }
 
   /** One page of workspace members. Bots are left out. */

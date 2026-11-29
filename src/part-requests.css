@@ -30,8 +30,6 @@
 :where([data-module="part-requests"]) .pr-replace { display: grid; gap: var(--space-3); }
 :where([data-module="part-requests"]) .pr-replace[hidden] { display: none; }
 :where([data-module="part-requests"]) .pr-saved-state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; }
-:where([data-module="part-requests"]) .pr-layout { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-1) var(--space-5); margin: 0; padding: 0; list-style: none; font-size: var(--text-small); color: var(--ui-text-muted); }
-:where([data-module="part-requests"]) .pr-layout strong { color: var(--ui-text); }
 /* A disabled primary button looks like every other disabled button, so only a button that can be pressed stands out. */
 :where([data-module="part-requests"]) .ui-card button.ui-button.ui-button--primary:disabled { border-color: var(--ui-border); color: var(--ui-text); background: var(--ui-surface-subtle); }
 /* Reminders: lists of requests in the last run, one per line, with room for a long note. */
@@ -136,7 +134,6 @@
   :where([data-module="part-requests"]) .pr-member-panel .pr-devices tbody tr { background: var(--ui-surface-subtle); }
   :where([data-module="part-requests"]) .pr-connection-grid { grid-template-columns: minmax(0,1fr); }
   :where([data-module="part-requests"]) .pr-connection-wide { grid-column: auto; }
-  :where([data-module="part-requests"]) .pr-layout { grid-template-columns: minmax(0,1fr); }
   :where([data-module="part-requests"]) .pr-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   :where([data-module="part-requests"]) .pr-table,:where([data-module="part-requests"]) .pr-table tbody,:where([data-module="part-requests"]) .pr-table tr,:where([data-module="part-requests"]) .pr-table th,:where([data-module="part-requests"]) .pr-table td { display: block; width: 100%; min-width: 0; }
   :where([data-module="part-requests"]) .pr-table tbody tr { display: grid; gap: var(--space-2); padding: var(--space-3); border-bottom: 1px solid var(--ui-border); }

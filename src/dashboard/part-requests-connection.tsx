@@ -1,8 +1,9 @@
 // The Notion connection card, on Core's setup screen and on the Connection tab, and the setup screen itself. The token lives
-// in Core (Settings > Integrations > Notion); this card shows Core's connection, places Core's picker for the `orders`
-// binding, and verifies the chosen database's layout. Core keeps a module open once its setup is complete, so a problem
+// in Core (Settings > Integrations > Notion); this card shows Core's connection and places Core's picker for the `orders`
+// binding, where the Admin matches the database's columns (Core SDK 1.12.0), and verifies the layout by itself as soon as
+// Core reports the columns matched. Core keeps a module open once its setup is complete, so a problem
 // later stops requests without closing these pages.
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { NotionBindingField, type DashboardSetupProps } from "@lancerlogin/module-sdk/dashboard";
 import { errorText, recordSetupStep, request, setupRoute } from "./part-requests-http.ts";
 import { connectionProblem, coreState, formatDateTime, integrationsLabel, integrationsPath, isConnected, neededCapabilities, offerPrevious, shareDatabaseText, type SetupStatus } from "./part-requests-model.ts";
@@ -28,12 +29,6 @@ export function useSetupStatus() {
 
 export const setupSummary = (status: SetupStatus) => <div className="module-setup-summary" role="status"><strong>{isConnected(status) ? "Setup complete" : "Setup required"}</strong><span>Step 1 of 1</span></div>;
 
-const layout: readonly (readonly [string, string])[] = [
-  ["Item Description", "title"], ["Status", "status or select, with NORMAL Request and Incomplete Request"], ["Vendor", "select, with all 20 store names"],
-  ["Team", "select or multi-select"], ["Orderer/Recipient", "people"], ["SKU", "rich text"], ["Product URL", "url"], ["Qty", "number"], ["Unit Price", "number"],
-  ["Extension", "formula or rollup, never written"],
-];
-
 const integrationsLink = <a href={integrationsPath}>Open {integrationsLabel}</a>;
 
 /** `openSetup` is given on the Connection tab only. There the card also puts any problem and its fix above itself, always lists its facts, and links to Core's setup screen. */
@@ -48,6 +43,10 @@ export function ConnectionCard({ status, onStatus, onVerified, openSetup }: { st
   const connected = isConnected(status);
   const onTab = openSetup !== undefined;
   const name = status.binding?.name || status.dataSourceName || "the ordering database";
+  // Whether Core reports the database's columns matched. Core says so from SDK 1.12.0; before that it stays unknown and the
+  // Verify button below is the way to check.
+  const [matched, setMatched] = useState<boolean>();
+  const tried = useRef("");
 
   async function reload() {
     try { onStatus(await request<SetupStatus>(`${setupRoute}/status`)); }
@@ -87,7 +86,16 @@ export function ConnectionCard({ status, onStatus, onVerified, openSetup }: { st
   const problemText = onTab ? connectionProblem(status) : undefined;
   const canVerify = status.core.connected && Boolean(status.binding);
   const needsVerify = canVerify && (status.problem === "not_verified" || status.problem === "notion_schema_changed" || status.problem === "notion_access_lost");
-  const verifyButton = <button className="ui-button ui-button--primary" type="button" disabled={busy || !canVerify} onClick={() => void verify()}>{busy ? "Verifying..." : connected ? "Verify again" : "Verify connection"}</button>;
+  // The columns are matched and Part Requests has not checked this database, or a check found a problem: check it now, once
+  // for each change Core reports. A failed check is not repeated until something changes; the Verify button tries again.
+  const autoVerify = canVerify && (status.problem === "not_verified" || status.problem === "notion_schema_changed");
+  const readyKey = `${status.binding?.dataSourceId ?? ""}:${matched}:${status.problem}`;
+  useEffect(() => {
+    if (!autoVerify || !matched || busy || tried.current === readyKey) return;
+    tried.current = readyKey;
+    void verify();
+  }, [autoVerify, readyKey, busy]);
+  const verifyButton = <button className="ui-button ui-button--primary" type="button" disabled={busy || !canVerify} onClick={() => void verify()}>{busy ? "Verifying..." : "Verify connection"}</button>;
   const fix = needsVerify ? verifyButton : !status.core.connected ? <a className="ui-button" href={integrationsPath}>Open Integrations</a> : undefined;
   const setupButton = openSetup && <button className="settings-setup-link" type="button" onClick={openSetup}>Open setup</button>;
   const facts = <dl className="pr-facts">
@@ -122,25 +130,26 @@ export function ConnectionCard({ status, onStatus, onVerified, openSetup }: { st
     {(connected || onTab) && facts}
 
     {status.core.connected && <>
-      {/* Core's own picker for the `orders` binding: the Admin pastes the database's link and Core checks its connection can read it. */}
-      <NotionBindingField key={pickerKey} moduleId="part-requests" bindingId="orders" onChanged={(bound) => { if (bound !== Boolean(status.binding)) void reload(); }} />
+      {/* Core's own picker for the `orders` binding: the Admin pastes the database's link, Core checks its connection can read
+          it, and the Admin matches its columns in Core's table. `ready` says the columns are matched (Core SDK 1.12.0). */}
+      <NotionBindingField key={pickerKey} moduleId="part-requests" bindingId="orders" onChanged={(bound: boolean, ready?: boolean) => {
+        setMatched(ready);
+        if (bound !== Boolean(status.binding)) void reload();
+      }} />
       {offerPrevious(status) && <div className="pr-stack">
         <p className="field-help pr-notice">Part Requests last used {status.dataSourceName ?? "an ordering database"}. Use it again with Core's connection:</p>
         <div className="module-actions"><button className="ui-button" type="button" disabled={busy} onClick={() => void usePrevious()}>{busy ? "Checking..." : "Use the previous ordering database"}</button></div>
         {previousError && <p className="ui-status settings-notice pr-notice" data-tone="error" role="alert">{previousError}</p>}
       </div>}
       {!status.binding && !offerPrevious(status) && <p className="field-help pr-notice">If Core can't open the database, {shareDatabaseText.charAt(0).toLowerCase()}{shareDatabaseText.slice(1)}</p>}
-      <details className="settings-disclosure">
-        <summary>Expected database layout</summary>
-        <ul className="pr-layout">{layout.map(([field, kind]) => <li key={field}><strong>{field}</strong>: {kind}</li>)}</ul>
-      </details>
+      <p className="field-help pr-notice">Columns can have any names: match them in the table above. Created and Reminder sent are needed only for reminders. Other columns, such as a formula, are allowed; Part Requests never writes them.</p>
     </>}
 
     {formError && (onTab
       ? <Notice notice={{ tone: "error", content: formError }} focusKey={formError} />
       : <p className="ui-status settings-notice pr-notice" data-tone="error" role="alert">{formError}</p>)}
-    {/* Shown while connected too: Core's picker can point the binding at another database, and only a new check notices. */}
-    {(!connected || canVerify || setupButton) && <div className="module-actions">{(!connected || canVerify) && verifyButton}{setupButton}</div>}
+    {/* Only until verified: choosing another database, or a change in Core's table, is verified by itself once its columns are matched. */}
+    {(!connected || setupButton) && <div className="module-actions">{!connected && verifyButton}{setupButton}</div>}
   </section>
   </>;
 }
@@ -152,7 +161,7 @@ export function PartRequestsSetup({ module, navigate, onReady }: DashboardSetupP
   const [finished, setFinished] = useState(false);
   useEffect(() => { if (finished && module.setup.ready) navigate(`${settingsPath}?section=connection`); }, [finished, module.setup.ready]);
   return <section className="module-onboarding" aria-labelledby="part-requests-setup-title">
-    <div className="page-intro"><p className="kicker">Part Requests module</p><h1 id="part-requests-setup-title">Set up Part Requests</h1><p>Choose the team's Notion ordering database for Core's Notion connection, then verify it. Requests from the browser extension stay off until it is verified.</p></div>
+    <div className="page-intro"><p className="kicker">Part Requests module</p><h1 id="part-requests-setup-title">Set up Part Requests</h1><p>Choose the team's Notion ordering database for Core's Notion connection and match its columns. Part Requests verifies it as soon as they are matched. Requests from the browser extension stay off until it is verified.</p></div>
     <LoadState loading={loading && !status} error={error} label="Part Requests setup" onRetry={() => void load()} />
     {status && <>
       {setupSummary(status)}

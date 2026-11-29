@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  daysToMinutes, durationLabel, lastRunSummary, minutesToDays, peopleMatchingState, testingThresholdNote, reminderProblemText, remindersBadge, scheduleText, skipText, testingThreshold, unpingedText, type LastRun,
+  connectionSectionPath, daysToMinutes, durationLabel, lastRunSummary, reminderColumnsNote, shouldAutoCheck, minutesToDays, peopleMatchingState, testingThresholdNote, reminderProblemText, remindersBadge, scheduleText, skipText, testingThreshold, unpingedText, type LastRun,
 } from "../src/dashboard/part-requests-reminders-model.ts";
 
 const settings = { enabled: true, weekdays: [1, 3, 5], runTime: "15:00", staleMinutes: 2880, cooldownMinutes: 2880, discordChannelId: "300000000000000001", revision: 1 };
@@ -48,4 +48,15 @@ test("Core's people matching and the last run in words", () => {
   assert.equal(lastRunSummary(run, "America/New_York"), "Scheduled run on Nov 25, 3:01 PM: 2 requests reminded.");
   assert.equal(lastRunSummary({ ...run, counts: { ...counts, found: 0, reminded: 0 } }, "America/New_York"), "Scheduled run on Nov 25, 3:01 PM: no stale requests.");
   assert.match(lastRunSummary({ ...run, state: "failed", errorCode: "disabled" }, "America/New_York"), /turned off/);
+});
+
+test("the tab checks the layout by itself only once Core reports Created and Reminder sent matched, and only until it is checked", () => {
+  const core = { connected: true, capabilities: { comment: "ok", update: "ok" }, ordersBound: true, reminderColumns: true };
+  assert.equal(shouldAutoCheck({ core, targetVerified: false }), true);
+  assert.equal(shouldAutoCheck({ core, targetVerified: true }), false);
+  assert.equal(shouldAutoCheck({ core: { ...core, reminderColumns: false }, targetVerified: false }), false);
+  assert.equal(shouldAutoCheck({ core: { ...core, ordersBound: false }, targetVerified: false }), false);
+  assert.equal(shouldAutoCheck({ core: { ...core, connected: false }, targetVerified: false }), false);
+  assert.match(reminderColumnsNote, /Created.*Reminder sent.*Connection tab/);
+  assert.equal(connectionSectionPath, "/settings/part-requests?section=connection");
 });

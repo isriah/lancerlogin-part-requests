@@ -6,7 +6,9 @@
 // it reads the page to prove it is in the bound data source, unless a query or create in the same invocation returned it,
 // and refuses (notion_out_of_scope) a page from anywhere else. Each Notion request
 // charges `cost` with one external request and one D1 read (Core's authority check), and the first use in an invocation
-// one more D1 read (Core loading its connection and bindings).
+// one more D1 read (Core loading its connection and bindings). `columns()` (SDK 1.12.0) follows Core's column check: saved
+// matches by property and option ID, else exact names (a title by being the only one), saved when every required column is
+// found that way; `checkColumns` is the same check without a request, for tests that build a layout directly.
 import manifest from "../../src/manifest.ts";
 import type { Credentials } from "../../src/connection.ts";
 import { testToken } from "./notion-stub.ts";
@@ -35,7 +37,16 @@ export type CoreNotionState = {
   refusals: { binding: string; operation: string }[];
   /** Make the next import throw, as a network failure or a D1 failure inside Core would. */
   importFails: boolean;
+  /**
+   * Column matches saved in Core's table (SDK 1.12.0), by binding, for one data source. An Admin's save sets them; so does the
+   * first exact-name check that finds every required column. Choosing another database clears them.
+   */
+  matches: Map<string, { dataSourceId: string; matches: ColumnMatches }>;
 };
+export type ColumnMatch = { propertyId: string; name: string; type: string; options?: Record<string, { id: string; name: string }> };
+export type ColumnMatches = Record<string, ColumnMatch>;
+type ColumnProblem = { column: string; option?: string; code: string };
+type Column = { id: string; label: string; types: string[]; required: boolean; options?: { id: string; label: string }[] };
 export type Cost = { d1: number; external: number; notion: number };
 
 const callsPerInvocation = 8;
@@ -68,13 +79,65 @@ async function send(token: string, path: string, method = "GET", body?: unknown,
   return parsed as Json;
 }
 
+const decoded = (value: unknown) => { try { return decodeURIComponent(String(value)); } catch { return String(value); } };
+const declaredColumns = (bindingId: string) => ((manifest as any).notion?.bindings ?? []).find((item: { id: string }) => item.id === bindingId)?.columns as Column[] | undefined;
+
+/** Core's words for a problem, as notionColumnProblemText words them (shortened). */
+function problemText(problem: ColumnProblem, columns: readonly Column[]): string {
+  const column = columns.find((item) => item.id === problem.column);
+  const label = column?.label ?? problem.column;
+  const option = problem.option ? column?.options?.find((item) => item.id === problem.option)?.label ?? problem.option : "";
+  switch (problem.code) {
+    case "unmatched": return `Choose a column for ${label}.`;
+    case "missing": return `The column chosen for ${label} was deleted in Notion. Choose another column or create one.`;
+    case "type": return `The column chosen for ${label} is no longer a ${column?.types.join(" or ")} column. Choose another column or create one.`;
+    case "option_missing": return `The ${label} option chosen for "${option}" was deleted in Notion. Choose another option.`;
+    default: return `Choose the ${label} option for "${option}".`;
+  }
+}
+
+/**
+ * Core's column check for one binding over a data source as Notion returns it, without a request: the saved matches by
+ * property and option ID, or, while none are saved, exact names (a title column by being the database's only one) with
+ * exact option names.
+ */
+export function checkColumns(bindingId: string, source: Json, saved?: ColumnMatches): { matches: ColumnMatches; problems: ColumnProblem[]; messages: string[]; source: Json } {
+  const columns = declaredColumns(bindingId);
+  if (!columns) throw new Error(`No columns declared for ${bindingId}`);
+  const properties = Object.entries(source.properties ?? {}).map(([name, property]: [string, any]) => ({ id: String(property.id), name: String(property.name ?? name), type: String(property.type), options: property[property.type]?.options as { id: string; name: string }[] | undefined }));
+  const matches: ColumnMatches = {}; const problems: ColumnProblem[] = [];
+  for (const column of columns) {
+    const want = saved?.[column.id];
+    // Once matches are saved, a column left out of them stays unmatched: Core never guesses by name again.
+    let property = want ? properties.find((item) => decoded(item.id) === decoded(want.propertyId)) : saved ? undefined : properties.find((item) => item.name === column.label && column.types.includes(item.type));
+    if (!saved && !property && column.types.includes("title")) { const titles = properties.filter((item) => item.type === "title"); if (titles.length === 1) property = titles[0]; }
+    if (!property) { if (want) problems.push({ column: column.id, code: "missing" }); else if (column.required) problems.push({ column: column.id, code: "unmatched" }); continue; }
+    if (!column.types.includes(property.type)) { problems.push({ column: column.id, code: "type" }); continue; }
+    let options: Record<string, { id: string; name: string }> | undefined;
+    if (column.options) {
+      options = {};
+      for (const option of column.options) {
+        const optionId = want?.options?.[option.id]?.id;
+        const found = (property.options ?? []).find((item) => optionId ? item.id === optionId : item.name === option.label);
+        if (found) options[option.id] = { id: found.id, name: found.name }; else problems.push({ column: column.id, option: option.id, code: optionId ? "option_missing" : "option_unmatched" });
+      }
+    }
+    matches[column.id] = { propertyId: property.id, name: property.name, type: property.type, ...(options ? { options } : {}) };
+  }
+  return { matches, problems, messages: problems.map((problem) => problemText(problem, columns)), source };
+}
+
 export function createCoreNotion(credentials: Credentials) {
-  const state: CoreNotionState = { connection: null, bindings: new Map(), capabilities: {}, pausedUntilMs: 0, deliveryPausedUntil: null, imports: [], refusals: [], importFails: false };
-  const declared = (manifest as any).notion as { users?: string[]; bindings: { id: string; required: boolean; operations: string[] }[] } | undefined;
+  const state: CoreNotionState = { connection: null, bindings: new Map(), capabilities: {}, pausedUntilMs: 0, deliveryPausedUntil: null, imports: [], refusals: [], importFails: false, matches: new Map() };
+  const declared = (manifest as any).notion as { users?: string[]; bindings: { id: string; required: boolean; operations: string[]; columns?: Column[] }[] } | undefined;
 
   /** Core's connection, as an Admin saving a token in Settings > Integrations > Notion leaves it. */
   async function connect(token = testToken) { state.connection = { token, ...await credentials.encrypt({ token }), enabled: true, readable: true }; }
-  function bind(binding: CoreBinding, id = "orders") { state.bindings.set(id, binding); }
+  /** An Admin choosing a database in Core's picker. Matches saved for another database no longer count. */
+  function bind(binding: CoreBinding, id = "orders") { state.bindings.set(id, binding); if (!same(state.matches.get(id)?.dataSourceId, binding.dataSourceId)) state.matches.delete(id); }
+  /** An Admin saving matches in Core's table for the bound database. */
+  function saveMatches(matches: ColumnMatches, id = "orders") { state.matches.set(id, { dataSourceId: state.bindings.get(id)!.dataSourceId, matches }); }
+  const savedMatches = (id: string) => { const saved = state.matches.get(id); return saved && same(saved.dataSourceId, state.bindings.get(id)?.dataSourceId) ? saved.matches : undefined; };
 
   /** `services.notion` for one invocation (a route request or one job run). */
   function service(cost: Cost) {
@@ -144,9 +207,20 @@ export function createCoreNotion(credentials: Credentials) {
         if (!declared?.bindings.some((item) => item.id === bindingId)) throw refusal("notion_not_declared", 403);
         load();
         const row = state.bindings.get(bindingId);
-        return row ? { id: bindingId, ...row } : undefined;
+        const columns = declared?.bindings.find((item) => item.id === bindingId)?.columns ? savedMatches(bindingId) : undefined;
+        return row ? { id: bindingId, ...row, ...(columns ? { columns } : {}) } : undefined;
       },
       async dataSource(bindingId: string) { const row = bound(bindingId, "retrieve"); return withoutEmails(await request("read", `/data_sources/${row.dataSourceId}`)); },
+      async columns(bindingId: string) {
+        if (!declared?.bindings.find((item) => item.id === bindingId)?.columns) throw refusal("notion_not_declared", 403);
+        const row = bound(bindingId, "retrieve");
+        const source = withoutEmails(await request("read", `/data_sources/${row.dataSourceId}`));
+        const saved = savedMatches(bindingId);
+        const check = checkColumns(bindingId, source, saved);
+        // Core keeps exact-name matches once every required column is found, so a later rename in Notion changes nothing.
+        if (!saved && !check.problems.length) { state.matches.set(bindingId, { dataSourceId: row.dataSourceId, matches: check.matches }); cost.d1 += 1; }
+        return check;
+      },
       async query(bindingId: string, query: { filter?: unknown; sorts?: unknown[]; pageSize?: number; cursor?: string } = {}) {
         const row = bound(bindingId, "query");
         if (Object.keys(query).some((key) => !["filter", "sorts", "pageSize", "cursor"].includes(key))) throw new CoreHttpError(400, "A Notion query takes only filter, sorts, pageSize and cursor");
@@ -244,6 +318,6 @@ export function createCoreNotion(credentials: Credentials) {
       },
     });
   }
-  return { state, connect, bind, service };
+  return { state, connect, bind, saveMatches, service };
 }
 export type CoreNotion = ReturnType<typeof createCoreNotion>;

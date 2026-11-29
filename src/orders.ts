@@ -54,12 +54,15 @@ export type OpenStatus = Choice & { readonly group: StatusGroup };
 /**
  * The saved schema's options that count as open: NORMAL, RUSH, SLOW or INCOMPLETE, on their own or followed by "Request", in any case.
  * The exact match is deliberate, so an option such as "SLOW - ordered" is not read as open. An option the database does not have
- * returns nothing, and it is picked up when the refresh job next saves the schema.
+ * returns nothing, and it is picked up when the refresh job next saves the schema. The options matched in Core's table for
+ * NORMAL Request and Incomplete Request count as those whatever they are called in Notion.
  */
 export function openStatuses(schema: Schema): readonly OpenStatus[] {
   const open: OpenStatus[] = [];
+  const matched = schema.properties.status.matched;
   for (const option of schema.properties.status.options ?? []) {
-    const group = /^(NORMAL|RUSH|SLOW|INCOMPLETE)(?: REQUEST)?$/.exec(option.name.trim().toUpperCase())?.[1] as StatusGroup | undefined;
+    const group = option.id === matched?.normal ? "NORMAL" : option.id === matched?.incomplete ? "INCOMPLETE"
+      : /^(NORMAL|RUSH|SLOW|INCOMPLETE)(?: REQUEST)?$/.exec(option.name.trim().toUpperCase())?.[1] as StatusGroup | undefined;
     if (group) open.push({ ...option, group });
   }
   return open;

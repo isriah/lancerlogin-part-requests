@@ -527,6 +527,26 @@ test("removing a member from the roster keeps their log entries, by name", async
   assert.equal(h.test.rows("SELECT * FROM part_requests_devices").length, 0);
 });
 
+test("columns and options renamed in Notion keep requests working: the refresh job reads Core's matches by ID", async () => {
+  const key = await ready();
+  const renamed = dataSource();
+  renamed.properties["Part number"] = renamed.properties.SKU; delete renamed.properties.SKU;
+  renamed.properties.Status.status.options[0].name = "Ready to order";
+  const rev = renamed.properties.Vendor.select.options.find((option: any) => option.name === "REV");
+  rev.name = "REV Robotics";
+  stub.source = renamed;
+  await h.runJob();
+  const status = await h.admin("GET", "/status");
+  assert.equal(status.body.problem, null);
+  assert.equal(status.body.schemaError, null);
+  stub.calls.length = 0;
+  assert.equal((await send(key, uuid())).status, 201);
+  const sent = stub.calls.find((call) => call.url.endsWith("/pages"))!;
+  assert.deepEqual(sent.body.properties["st%40t"], { status: { id: "normal" } });
+  assert.deepEqual(sent.body.properties.v3nd, { select: { id: rev.id } });
+  assert.deepEqual(sent.body.properties.skuu, { rich_text: [{ type: "text", text: { content: "REV-41-1600" } }] });
+});
+
 test("a connection that is missing, rebound or out of step stops requests with a clear 503, but recorded results still answer", async () => {
   const key = await ready();
   const id = uuid();
@@ -552,7 +572,8 @@ test("a connection that is missing, rebound or out of step stops requests with a
   const changed = await send(key, uuid());
   assert.equal(changed.body.code, "notion_schema_changed");
   assert.equal(pageCalls(), 0);
-  assert.match((await h.admin("GET", "/status")).body.schemaError, /Qty/);
+  // Core kept the matches when the connection was verified, so it says the column was deleted, and the refresh job keeps that.
+  assert.match((await h.admin("GET", "/status")).body.schemaError, /The column chosen for Qty was deleted in Notion/);
   stub.source = dataSource();
   await h.admin("POST", "/verify", {});
   assert.equal((await send(key, uuid())).status, 201);

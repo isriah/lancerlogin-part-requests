@@ -225,20 +225,21 @@ const connectionStatements = (db: Database, schema: Schema, actor: string, now: 
 ];
 
 /**
- * POST /verify: {}. The setup page's Verify button. Reads the layout of the database Core has bound for `orders`, checks it
- * and saves it with the site address. A failed check saves nothing. The token and the database are chosen in Core.
+ * POST /verify: {}. The setup page calls it once Core reports the database's columns matched, and its Verify button. Reads
+ * the layout of the database Core has bound for `orders` through Core's column check, checks it and saves it with the site
+ * address. A failed check saves nothing. The token and the database are chosen in Core.
  */
 async function verify(context: AdminRouteContext, db: Database, actor: string, now: number) {
   const input = object(await context.json(1024));
   if (Object.keys(input).length) return refuse(400, "validation", "Send an empty body. The token and the ordering database are chosen in Core's Notion settings.");
   const site = context.dashboardOrigin;
   if (!usableSite(site)) return siteUnknown();
-  const { row, core } = await connectionState(db, context.services, await readConnection(db), now);
+  const { core } = await connectionState(db, context.services, await readConnection(db), now);
   // Core's own order of checks reads the binding first; an Admin fixes the connection first, so say that first.
   const blocked = coreBlocker(core);
   if (blocked) return refuse(409, blocked.code, blocked.message);
   let schema: Schema;
-  try { schema = await new OrdersNotion(context.services.notion).readSchema(parseSchema(row) ?? undefined); }
+  try { schema = await new OrdersNotion(context.services.notion).readSchema(); }
   catch (error) { return verifyFailure(error); }
   await db.batch([siteStatement(db, site, now), ...connectionStatements(db, schema, actor, now)]);
   return status(context, db, now);
