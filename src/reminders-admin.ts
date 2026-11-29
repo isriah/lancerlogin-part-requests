@@ -3,7 +3,7 @@
 // matching, set up in Core (Settings > Integrations > Notion), so nothing here chooses or checks a People database. Preview
 // reads Notion and writes nothing anywhere.
 import { installationTimeZone, listNotionPeopleAccounts, type D1Database } from "@lancerlogin/module-sdk/api";
-import { requireAdmin, verifyFailure, type AdminRouteContext } from "./connection.ts";
+import { requireAdmin, savedLayouts, verifyFailure, type AdminRouteContext } from "./connection.ts";
 import { json, object, refuse } from "./http.ts";
 import { AppError, ordersBinding, sameId } from "./notion.ts";
 import { installationId, type Database, type Statement } from "./pairing.ts";
@@ -73,7 +73,9 @@ async function view(context: AdminRouteContext, db: Database, now: number) {
       staleMinutes: settings?.staleMinutes ?? 2880, cooldownMinutes: settings?.cooldownMinutes ?? 2880, discordChannelId: settings?.discordChannelId ?? null,
       revision: settings?.revision ?? 0,
     },
-    core: { connected: status.connected, capabilities: { comment: status.capabilities.comment, update: status.capabilities.update }, ordersBound: Boolean(orders) },
+    // `reminderColumns`: Created and Reminder sent are matched in Core's table, from the matches Core saved (no Notion request).
+    // The tab checks the layout by itself once they are.
+    core: { connected: status.connected, capabilities: { comment: status.capabilities.comment, update: status.capabilities.update }, ordersBound: Boolean(orders), reminderColumns: Boolean(orders?.columns?.created && orders.columns.reminderSent) },
     target: schema ? { dataSourceName: schema.dataSourceName ?? null, verifiedMs: settings?.verifiedMs ?? null, schemaError: settings?.schemaError ?? null, statuses: schema.statuses, current: targetCurrent } : null,
     targetVerified: targetVerified(settings) && targetCurrent,
     // Core's people matching: set up (a verified People database in Core) and how many rows match a member. Only a count leaves here.
@@ -113,14 +115,14 @@ async function saveSettings(context: AdminRouteContext, db: Database, actor: str
 const emptyBody = async (context: AdminRouteContext) => Object.keys(object(await context.json(1024))).length === 0;
 
 /**
- * POST /reminders/verify: {}. Reads the ordering database's layout through Core's `orders` binding and checks what reminders
- * need: Created, Reminder sent, Orderer/Recipient and the four statuses. The only way the layout is saved. A failure saves nothing.
+ * POST /reminders/verify: {}. Reads the ordering database's layout through Core's column check for the `orders` binding and
+ * checks what reminders need: Created and Reminder sent matched, no problem on the columns they use, and the four statuses. The only way the layout is saved. A failure saves nothing.
  */
 async function verifyTarget(context: AdminRouteContext, db: Database, actor: string, now: number) {
   if (!await emptyBody(context)) return refuse(400, "validation", "Send an empty body. Reminders always use the ordering database chosen in Core.");
   const settings = await readSettings(db);
   let schema;
-  try { schema = await new RemindersNotion(context.services.notion).readReminderSchema(reminderSchema(settings)); }
+  try { schema = await new RemindersNotion(context.services.notion).readReminderSchema(() => savedLayouts(db)); }
   catch (error) { return verifyFailure(error); }
   const changed = !sameId(settings?.dataSourceId, schema.dataSourceId);
   await db.batch([
@@ -147,7 +149,7 @@ async function preview(context: AdminRouteContext, db: Database, now: number) {
   const staleBefore = now - config.staleMinutes * minuteMs; const cooldownBefore = now - config.cooldownMinutes * minuteMs;
   try {
     const notion = new RemindersNotion(context.services.notion);
-    const schema = await notion.readReminderSchema(config.schema);
+    const schema = await notion.readReminderSchema(() => savedLayouts(db));
     if (!sameId(schema.dataSourceId, config.schema.dataSourceId)) return refuse(409, "target_changed", "The ordering database chosen in Core changed. Check it again for reminders.");
     const { map, source } = await rosterMentions(db, localToday(timeZone, now));
     const page = await notion.staleRequestsPage(schema, new Date(staleBefore).toISOString(), new Date(cooldownBefore).toISOString(), previewPageSize);

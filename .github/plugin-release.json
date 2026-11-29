@@ -3,7 +3,7 @@
   "title": "LancerLogin Part Requests plugin",
   "core": {
     "repository": "isriah/LancerLogin",
-    "tag": "v2.1.0-beta.14",
-    "commit": "89ea6d37bf8dac954dd9638ca3593677129543db"
+    "tag": "v2.1.0-beta.16",
+    "commit": "60d7df0f98b4c2ecc64287e8d2e10d0990642ba8"
   }
 }

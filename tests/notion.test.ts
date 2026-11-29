@@ -2,10 +2,12 @@
 // boundary. Keeps the intent of the extension's tests and its live-tested traps.
 import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { AppError, OrdersNotion, mapSchema, notionFailure, pageProperties, parseDraft, statusIncomplete, validateDraft, type RequestDraft, type Schema } from "../src/notion.ts";
+import { AppError, OrdersNotion, notionFailure, pageProperties, parseDraft, schemaFromColumns, statusIncomplete, validateDraft, type RequestDraft, type Schema } from "../src/notion.ts";
+import { openStatuses } from "../src/orders.ts";
+import { reminderSchemaFromColumns } from "../src/reminders-notion.ts";
 import { productSkuKey, productUrlKey, vendorForUrl, vendors } from "../src/vendors.ts";
 import { dataSource, dataSourceId, databaseId, guestPerson, memberPerson, namelessGuest, notionResponse, otherDataSourceId, stubNotion, testToken, type Stub } from "./helpers/notion-stub.ts";
-import { createCoreNotion, CoreHttpError, type CoreNotion, type Cost } from "./helpers/core-notion-stub.ts";
+import { checkColumns, createCoreNotion, CoreHttpError, type CoreNotion, type Cost } from "./helpers/core-notion-stub.ts";
 import { goodDraft, testCredentials } from "./helpers/harness.ts";
 
 let stub: Stub;
@@ -13,7 +15,9 @@ let core: CoreNotion;
 beforeEach(async () => { stub = stubNotion(); core = createCoreNotion(testCredentials()); await core.connect(); core.bind({ databaseId, dataSourceId, name: "Ordering" }); });
 afterEach(() => { stub.restore(); });
 
-const schema = (): Schema => mapSchema(dataSource(), databaseId);
+/** A layout as Core's first check of the stub database gives it: every column matched by its exact name. */
+const layoutOf = (source: any, saved?: Parameters<typeof checkColumns>[2]): Schema => schemaFromColumns(checkColumns("orders", source, saved) as any, databaseId);
+const schema = (): Schema => layoutOf(dataSource());
 const cost = (): Cost => ({ d1: 0, external: 0, notion: 0 });
 /** A new invocation each time, as Core gives each request its own `services.notion`. */
 const service = () => core.service(cost()) as any;
@@ -45,12 +49,97 @@ test("the layout is read from the bound data source and named after the binding"
   assert.equal(mapped.dataSourceId, dataSourceId);
   assert.equal(mapped.databaseId, databaseId);
   assert.equal(mapped.dataSourceName, "Ordering");
-  assert.deepEqual(stub.calls.map((call) => call.url), [`https://api.notion.com/v1/data_sources/${dataSourceId}`]);
-  // A rename in Notion keeps its mapping only for the same data source.
-  const renamed = dataSource(); renamed.properties.Recipients = { ...renamed.properties["Orderer/Recipient"], id: "a%3Ab" }; delete renamed.properties["Orderer/Recipient"];
+  assert.deepEqual(stub.calls.map((call) => call.url), [`https://api.notion.com/v1/data_sources/${dataSourceId}`], "one request: Core's column check");
+  assert.deepEqual(mapped.properties.status.matched, { normal: "normal", incomplete: "incomplete" });
+  assert.deepEqual(mapped.properties.status.options?.map((option) => option.name), ["NORMAL Request", "Incomplete Request", "RUSH"], "every option, as Notion names it");
+  assert.ok(core.state.matches.get("orders"), "Core kept the exact-name matches");
+});
+
+test("a column and options renamed in Notion still work: Core keeps the matches by ID", async () => {
+  await client().readSchema();
+  const renamed = dataSource();
+  renamed.properties.Recipients = { ...renamed.properties["Orderer/Recipient"], id: "a%3Ab" }; delete renamed.properties["Orderer/Recipient"];
+  renamed.properties["Quantity ordered"] = renamed.properties.Qty; delete renamed.properties.Qty;
+  renamed.properties.Status.status.options[0].name = "Ready to order";
+  const andyMark = renamed.properties.Vendor.select.options.find((option: any) => option.name === "AndyMark");
+  andyMark.name = "AndyMark Inc.";
   stub.source = renamed;
-  assert.equal((await client().readSchema(schema())).properties.recipient.id, "a%3Ab");
-  await rejects(client().readSchema({ ...schema(), dataSourceId: otherDataSourceId }), { code: "schema" });
+  const mapped = await client().readSchema();
+  assert.equal(mapped.properties.recipient.id, "a%3Ab", "compared decoded");
+  assert.equal(mapped.properties.quantity.id, "qtyy");
+  const properties = pageProperties(draft({ url: "https://andymark.com/products/test-shaft", recipient: guestPerson }), mapped);
+  assert.deepEqual(properties["st%40t"], { status: { id: "normal" } }, "NORMAL Request by its matched ID, whatever Notion calls it");
+  assert.deepEqual(properties.v3nd, { select: { id: andyMark.id } });
+  assert.deepEqual(properties.qtyy, { number: 2 });
+  assert.deepEqual(openStatuses(mapped).map((status) => [status.name, status.group]), [["Ready to order", "NORMAL"], ["Incomplete Request", "INCOMPLETE"], ["RUSH", "RUSH"]], "Carts still counts it as open");
+  // Without the saved matches, as on Core's first check, the renamed columns would not be found by name.
+  assert.throws(() => layoutOf(renamed), (error: unknown) => error instanceof AppError && error.code === "schema" && /Orderer\/Recipient/.test(error.message) && /Qty/.test(error.message));
+});
+
+test("upgrading: Core has nothing saved, so the IDs Part Requests recorded before keep renamed columns and options matched", async () => {
+  // What 1.5 saved when it verified, by its own exact-name check (no option matches recorded then).
+  const recorded = schema();
+  const legacy: Schema = { ...recorded, properties: Object.fromEntries(Object.entries(recorded.properties).map(([field, { matched: _, ...mapping }]) => [field, mapping])) as Schema["properties"] };
+  const renamed = dataSource();
+  renamed.properties.Requester = renamed.properties["Orderer/Recipient"]; delete renamed.properties["Orderer/Recipient"];
+  renamed.properties.Quantity = renamed.properties.Qty; delete renamed.properties.Qty;
+  renamed.properties.Status.status.options[1].name = "Needs details";
+  stub.source = renamed;
+  // Without them, Core's exact names cannot find the renamed columns.
+  await rejects(client().readSchema(), { code: "schema" });
+  assert.equal(core.state.matches.get("orders"), undefined);
+  let reads = 0;
+  const saved = async () => { reads += 1; return { orders: legacy }; };
+  const mapped = await client().readSchema(saved);
+  assert.equal(mapped.properties.recipient.id, "a:b");
+  assert.equal(mapped.properties.quantity.id, "qtyy");
+  assert.deepEqual(mapped.properties.status.matched, { normal: "normal", incomplete: "incomplete" }, "a renamed option too, from the ID recorded under its old name");
+  assert.deepEqual(core.state.known.at(-1)?.recipient, { propertyId: "a:b" });
+  assert.deepEqual(core.state.known.at(-1)?.status, { propertyId: "st%40t", options: { normal: "normal", incomplete: "incomplete" } });
+  assert.ok(core.state.matches.get("orders"), "and Core keeps the matches");
+  // Once Core has matches, the recorded IDs are not read or sent again.
+  await client().readSchema(saved);
+  assert.equal(reads, 1);
+  assert.equal(core.state.known.at(-1), undefined);
+  // A layout recorded for another data source is never sent.
+  core.state.matches.clear();
+  await client().readSchema(async () => ({ orders: { ...legacy, dataSourceId: otherDataSourceId } })).catch(() => undefined);
+  assert.equal(core.state.known.at(-1), undefined);
+});
+
+test("a column deleted in Notion is a schema problem that stops requests, in Core's words; another database starts again from names", async () => {
+  await client().readSchema();
+  const deleted = dataSource(); delete deleted.properties.SKU;
+  stub.source = deleted;
+  await assert.rejects(client().readSchema(), (error: unknown) => error instanceof AppError && error.code === "schema" && /SKU was deleted in Notion/.test(error.message) && /Connection tab/.test(error.message));
+  const retyped = dataSource(); retyped.properties.Qty.type = "rich_text";
+  stub.source = retyped;
+  await assert.rejects(client().readSchema(), (error: unknown) => error instanceof AppError && error.code === "schema" && /Qty is no longer a number column/.test(error.message));
+  // Choosing another database drops the old matches (Core keeps them per data source).
+  core.bind({ databaseId, dataSourceId: otherDataSourceId, name: "Archive" });
+  stub.source = dataSource();
+  assert.equal(core.state.matches.get("orders"), undefined);
+});
+
+test("reminder columns: a problem with Created or Reminder sent stops reminders, never requests", () => {
+  const withReminders = dataSource();
+  withReminders.properties.Created = { id: "cr:t", type: "created_time", created_time: {} };
+  withReminders.properties["Reminder sent"] = { id: "r@m", type: "date", date: {} };
+  withReminders.properties.Status.status.options.push({ id: "slow", name: "SLOW Request" });
+  const saved = checkColumns("orders", withReminders).matches;
+  assert.equal(reminderSchemaFromColumns(checkColumns("orders", withReminders) as any, databaseId).properties.reminderSent.id, "r@m");
+  const { "Reminder sent": _, ...rest } = withReminders.properties;
+  const deleted = { ...withReminders, properties: rest };
+  // Matched once and then deleted: Core reports it, requests carry on, reminders stop.
+  const check = checkColumns("orders", deleted, saved) as any;
+  assert.deepEqual(check.problems.map(({ column, code }: any) => ({ column, code })), [{ column: "reminderSent", code: "missing" }]);
+  assert.match(check.problems[0].message, /Reminder sent was deleted/, "each problem carries its own words");
+  assert.equal(schemaFromColumns(check, databaseId).properties.sku.id, "skuu");
+  assert.throws(() => reminderSchemaFromColumns(check, databaseId), (error: unknown) => error instanceof AppError && error.code === "schema" && /Reminder sent was deleted/.test(error.message));
+  // Never matched (optional, so no problem for Core): reminders say what to match.
+  const unmatched = checkColumns("orders", dataSource()) as any;
+  assert.deepEqual(unmatched.problems, []);
+  assert.throws(() => reminderSchemaFromColumns(unmatched, databaseId), (error: unknown) => error instanceof AppError && error.code === "schema" && /Match the Created and Reminder sent columns/.test(error.message));
 });
 
 test("an unshared database is a clear 404, not an uncertain result", async () => {
@@ -84,21 +173,29 @@ test("Core's cap of 8 Notion requests in one invocation is a refusal with its ow
   assert.equal(stub.calls.length, 8);
 });
 
-test("schema: wrong types, missing vendors and missing statuses are refused; renames keep their mapping, compared decoded", () => {
+test("schema: Core's problems (wrong types, unmatched vendors and statuses) are refused, and Team needs an option", () => {
+  const schemaError = (pattern: RegExp) => (error: unknown) => error instanceof AppError && error.code === "schema" && pattern.test(error.message);
   const wrongType = dataSource(); wrongType.properties.Qty.type = "rich_text";
-  assert.throws(() => mapSchema(wrongType, databaseId), /Qty/);
+  assert.throws(() => layoutOf(wrongType), schemaError(/Qty/));
   const noVendor = dataSource(); noVendor.properties.Vendor.select.options.shift();
-  assert.throws(() => mapSchema(noVendor, databaseId), /Amazon/);
+  assert.throws(() => layoutOf(noVendor), schemaError(/Amazon/));
   const noStatus = dataSource(); noStatus.properties.Status.status.options = [];
-  assert.throws(() => mapSchema(noStatus, databaseId), /NORMAL/);
+  assert.throws(() => layoutOf(noStatus), schemaError(/NORMAL Request/));
   const noTeams = dataSource(); noTeams.properties.Team.multi_select.options = [];
-  assert.throws(() => mapSchema(noTeams, databaseId), /Team/);
+  assert.throws(() => layoutOf(noTeams), schemaError(/Team column needs at least one existing option/), "Core does not check this; Part Requests does");
+  // A title is matched as the database's only title, whatever it is called.
+  const titled = dataSource(); titled.properties.Part = titled.properties["Item Description"]; delete titled.properties["Item Description"];
+  assert.equal(layoutOf(titled).properties.description.id, "title");
+});
 
-  const renamed = dataSource();
-  renamed.properties.Recipients = { ...renamed.properties["Orderer/Recipient"], id: "a%3Ab" };
-  delete renamed.properties["Orderer/Recipient"];
-  assert.equal(mapSchema(renamed, databaseId, schema()).properties.recipient.id, "a%3Ab");
-  assert.throws(() => mapSchema(renamed, databaseId), /Orderer/);
+test("a layout saved by 1.5, without Core's option matches, still writes its options by name", () => {
+  const old = schema();
+  const { matched: _status, ...status } = old.properties.status;
+  const { matched: _vendor, ...vendor } = old.properties.vendor;
+  const legacy: Schema = { ...old, properties: { ...old.properties, status, vendor } };
+  const properties = pageProperties(draft({ status: statusIncomplete }), legacy);
+  assert.deepEqual(properties["st%40t"], { status: { id: "incomplete" } });
+  assert.deepEqual(properties.v3nd, { select: { id: `v3nd-${vendors.findIndex((item) => item.label === "REV")}` } });
 });
 
 test("validation: a NORMAL request needs every field but SKU; an Incomplete one only a description and URL", () => {

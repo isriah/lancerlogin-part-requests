@@ -6,6 +6,7 @@ import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { createHarness, discordA, discordB, goodDraft, type Harness } from "./helpers/harness.ts";
+import { checkColumns } from "./helpers/core-notion-stub.ts";
 import { dataSource, dataSourceId, databaseId, guestPerson, memberPerson, notionResponse, otherDataSourceId, stubNotion, type Call, type Stub } from "./helpers/notion-stub.ts";
 
 const sdk = new URL("./helpers/module-sdk-stub.ts", import.meta.url).href;
@@ -224,6 +225,45 @@ test("checking the ordering database: through Core's orders binding, with the fo
   assert.equal(moved.body.target.current, false);
   assert.equal(moved.body.targetVerified, false);
   assert.equal(h.test.rows<any>("SELECT COUNT(*) AS n FROM audit_log WHERE action='part_requests.reminders_target_verified'")[0].n, 1);
+});
+
+test("upgrading: reminder and ordering columns renamed since they were last checked stay matched through Core's first check", async () => {
+  await setUp();
+  // As on the first run of this version: Core has no matches saved for the database, only Part Requests' own layouts.
+  h.core.state.matches.clear();
+  const { "Reminder sent": sent, "Orderer/Recipient": people, ...rest } = orderingWithReminders().properties;
+  stub.source = { ...orderingWithReminders(), properties: { ...rest, "Last reminded": sent, Requester: people } };
+  // The recipient refresh happens to run Core's first check: it sends the reminders layout's IDs too.
+  await h.runJob();
+  assert.equal((await h.admin("GET", "/status")).body.schemaError, null);
+  assert.deepEqual(h.core.state.matches.get("orders")?.matches.reminderSent?.propertyId, "r@m");
+  const checked = await admin("POST", "/verify", {});
+  assert.equal(checked.status, 200, checked.text);
+  assert.equal(checked.body.targetVerified, true);
+});
+
+test("Created and Reminder sent left unmatched stop reminders only: requests carry on, and matching them lets the tab check", async () => {
+  h.core.state.matches.clear();
+  const { Created: _created, "Reminder sent": _sent, ...rest } = orderingWithReminders().properties;
+  stub.source = { ...orderingWithReminders(), properties: rest };
+  // Both are optional in Core's table, so the ordering database still checks out for requests.
+  const connection = await h.admin("POST", "/verify", {});
+  assert.equal(connection.status, 200, connection.text);
+  assert.equal(connection.body.problem, null);
+  assert.equal((await admin("GET", "")).body.core.reminderColumns, false, "the tab does not check by itself");
+  const refused = await admin("POST", "/verify", {});
+  assert.equal(refused.status, 422);
+  assert.equal(refused.body.code, "schema_mismatch");
+  assert.match(refused.body.error, /Match the Created and Reminder sent columns of the ordering database on the Connection tab/);
+  assert.equal(h.test.rows("SELECT * FROM part_requests_reminder_settings").length, 0, "a failed check saves nothing");
+  const key = await h.pair();
+  const sent = await h.call("POST", "/public/part-requests/requests", { key, body: { submissionId: crypto.randomUUID(), draft: goodDraft() } });
+  assert.equal(sent.status, 201, sent.text);
+  // An Admin adds both and matches them in Core's table.
+  stub.source = orderingWithReminders();
+  h.core.saveMatches(checkColumns("orders", orderingWithReminders()).matches);
+  assert.equal((await admin("GET", "")).body.core.reminderColumns, true, "the tab checks by itself now");
+  assert.equal((await admin("POST", "/verify", {})).status, 200);
 });
 
 test("settings: minutes, a required Discord channel while on, revision conflicts", async () => {

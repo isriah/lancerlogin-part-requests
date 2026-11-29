@@ -12,6 +12,7 @@
 // the ordering connection's own state, so a reminder failure cannot stop requests or the recipient refresh. Job results
 // carry counts and codes only, never names.
 import { installationTimeZone, listNotionPeopleAccounts, reportRosterData, type D1Database, type NotionPersonAccount, type NotionService } from "@lancerlogin/module-sdk/api";
+import { savedLayouts } from "./connection.ts";
 import { AppError } from "./notion.ts";
 import { installationId, sha256Hex, type Database, type Statement } from "./pairing.ts";
 import { dueSlot, durationText, localAt, minuteMs, parseWeekdays } from "./reminder-schedule.ts";
@@ -396,7 +397,7 @@ async function stepFailed(held: Held, run: RunRow, error: unknown): Promise<Slic
 async function schemaStep(held: Held, run: RunRow, config: RunConfig, notion: RemindersNotion, timeZone: string | null): Promise<Slice> {
   const { db, now } = held;
   let fresh: ReminderSchema;
-  try { fresh = await notion.readReminderSchema(config.schema); }
+  try { fresh = await notion.readReminderSchema(() => savedLayouts(db)); }
   catch (error) { return stepFailed(held, run, error); }
   if (fresh.dataSourceId !== config.schema.dataSourceId) {
     return failRun(held, "target_changed", [db.prepare("UPDATE part_requests_reminder_settings SET schema_error=? WHERE installation_id=?").bind("The ordering database chosen in Core changed. Check it again for reminders.", installationId)]);

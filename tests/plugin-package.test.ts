@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import manifest from "../src/manifest.ts";
+import { vendors } from "../src/vendors.ts";
 
 const root = new URL("../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), "utf8");
@@ -20,19 +21,44 @@ test("package.json, the manifest and plugin-release.json agree", () => {
   assert.equal(manifest.tablePrefix, pkg.lancerlogin.tablePrefix);
   assert.equal(pkg.name, `lancerlogin-module-${manifest.id}`);
   assert.equal(pkg.version, "1.5.1");
-  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.14 <3.0.0", "the first Core with people matching (listNotionPeopleAccounts)");
-  assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.10.0", "services.notion, NotionBindingField, NotionCommentNameField and listNotionPeopleAccounts");
-  assert.equal(release.core.tag, "v2.1.0-beta.14");
+  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.16 <3.0.0", "the first Core with column matching (services.notion.columns)");
+  assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.12.0", "services.notion, NotionBindingField, NotionCommentNameField, listNotionPeopleAccounts and declared Notion columns");
+  assert.equal(release.core.tag, "v2.1.0-beta.16");
   assert.match(release.core.commit, /^[0-9a-f]{40}$/);
 });
 
 test("Notion: only the required ordering database, with only the operations this version calls, no People binding and no email", () => {
-  assert.deepEqual(manifest.notion, {
+  const { columns, ...orders } = manifest.notion.bindings[0]!;
+  assert.deepEqual({ ...manifest.notion, bindings: [orders] }, {
     users: ["list", "retrieve"],
     bindings: [
       { id: "orders", label: "Ordering database", reason: "Part requests from the browser extension are added here, Carts and the recipient list read it, and stale-request reminders comment on requests and set their Reminder sent date.", required: true, kind: "data_source", operations: ["retrieve", "query", "pages.create", "comments.create", "pages.update"] },
     ],
   });
+  assert.equal(manifest.notion.bindings.length, 1);
+  // The columns Core matches (SDK 1.12.0): the ten requests use, required; the two only reminders use, optional.
+  assert.deepEqual(columns.map((column) => [column.id, column.label, column.types, column.required]), [
+    ["description", "Item Description", ["title"], true], ["status", "Status", ["status", "select"], true], ["vendor", "Vendor", ["select"], true],
+    ["team", "Team", ["select", "multi_select"], true], ["recipient", "Orderer/Recipient", ["people"], true], ["sku", "SKU", ["rich_text"], true],
+    ["url", "Product URL", ["url"], true], ["quantity", "Qty", ["number"], true], ["price", "Unit Price", ["number"], true],
+    ["total", "Extension", ["formula", "rollup"], true], ["created", "Created", ["created_time"], false], ["reminderSent", "Reminder sent", ["date"], false],
+  ]);
+  const column = (id: string) => columns.find((item) => item.id === id) as { aliases?: readonly string[]; options?: readonly { id: string; label: string }[] };
+  assert.deepEqual(column("status").options?.map((option) => [option.id, option.label]), [["normal", "NORMAL Request"], ["incomplete", "Incomplete Request"]], "only the statuses requests write");
+  assert.deepEqual(column("vendor").options?.map((option) => [option.id, option.label]), vendors.map((vendor) => [vendor.id, vendor.label]), "every vendor");
+  assert.ok(column("quantity").aliases?.includes("Quantity"));
+  assert.ok(column("price").aliases?.includes("Price") && column("price").aliases?.includes("Unit cost"));
+  // As Core's validateNotionColumns checks them.
+  const idPattern = /^[a-z][a-zA-Z0-9]*(?:-[a-z0-9]+)*$/;
+  const plain = (value: unknown, max: number) => typeof value === "string" && value.trim() === value && value.length >= 1 && value.length <= max;
+  for (const item of columns as readonly { id: string; label: string; help?: string; aliases?: readonly string[]; options?: readonly { id: string; label: string; aliases?: readonly string[] }[] }[]) {
+    assert.ok(idPattern.test(item.id) && item.id.length <= 40 && plain(item.label, 100), item.id);
+    assert.ok(item.help === undefined || plain(item.help, 120), `help of ${item.id}`);
+    assert.ok(!item.aliases || item.aliases.length <= 10 && item.aliases.every((alias) => plain(alias, 100)), `aliases of ${item.id}`);
+    for (const option of item.options ?? []) assert.ok(idPattern.test(option.id) && option.id.length <= 40 && plain(option.label, 100) && (!option.aliases || option.aliases.length <= 10), `${item.id}: ${option.id}`);
+    assert.ok((item.options?.length ?? 0) <= 50);
+  }
+  assert.equal(new Set(columns.map((item) => item.label)).size, columns.length);
   // As Core validates them: plain text within its lengths.
   for (const binding of manifest.notion.bindings) {
     assert.ok(binding.label.length <= 80 && binding.label.trim() === binding.label);

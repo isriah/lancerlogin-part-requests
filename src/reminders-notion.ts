@@ -2,8 +2,10 @@
 // `orders`, the ordering database students send requests to (queried for stale requests, commented on, and "Reminder sent"
 // set). Who each Notion person is comes from Core's people matching, not from Notion (see reminders.ts). This plugin never
 // sees the token and never names a database: Core supplies both from the binding an Admin chose, and refuses a page outside it.
-import type { NotionService } from "@lancerlogin/module-sdk/api";
-import { AppError, decodedId, notionFailure, ordersBinding, sameId, validPageUrl, type Choice, type PropertyMapping } from "./notion.ts";
+// The columns reminders need are matched in Core's table with the rest of the ordering database's (SDK 1.12.0); Created and
+// Reminder sent are optional there, since only reminders need them, so reminders refuse to run until both are matched.
+import type { NotionColumnsCheck, NotionService } from "@lancerlogin/module-sdk/api";
+import { AppError, checkOrdersColumns, columnLabel, columnMessages, decodedId, matchedProperty, notionFailure, ordersBinding, reminderColumnIds, reminderOnlyFields, validPageUrl, type Choice, type PropertyMapping, type SavedLayouts } from "./notion.ts";
 
 type Json = Record<string, any>;
 
@@ -14,33 +16,12 @@ export type ReminderSchema = {
   readonly dataSourceId: string; readonly databaseId: string; readonly dataSourceName?: string;
   readonly properties: Readonly<Record<ReminderField, PropertyMapping>>; readonly statuses: ReminderStatuses;
 };
-type Expected = { readonly name: string; readonly types: readonly string[] };
-const reminderFields: Readonly<Record<ReminderField, Expected>> = {
-  description: { name: "Item Description", types: ["title"] },
-  status: { name: "Status", types: ["status", "select"] },
-  people: { name: "Orderer/Recipient", types: ["people"] },
-  created: { name: "Created", types: ["created_time"] },
-  reminderSent: { name: "Reminder sent", types: ["date"] },
-};
+const reminderColumns: Readonly<Record<ReminderField, string>> = reminderColumnIds;
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isUuid = (value: unknown): value is string => typeof value === "string" && uuidPattern.test(value);
 
 const sourceTitle = (source: Json): string => Array.isArray(source.title) ? source.title.map((part: Json) => String(part?.plain_text ?? "")).join("") : "";
-
-/** Only the listed properties are required; any others are ignored and never written. */
-function mapFields<F extends string>(source: Json, expected: Readonly<Record<F, Expected>>, previous?: Readonly<Record<F, PropertyMapping>>): Record<F, PropertyMapping> {
-  const properties = {} as Record<F, PropertyMapping>;
-  const values = Object.values(source.properties ?? {}) as Json[];
-  for (const [field, want] of Object.entries(expected) as [F, Expected][]) {
-    const old = previous?.[field];
-    const property = (old && values.find((item) => decodedId(item.id) === decodedId(old.id))) || source.properties?.[want.name];
-    if (!property || !want.types.includes(property.type)) throw new AppError(`Notion property "${want.name}" must exist with type ${want.types.join(" or ").replaceAll("_", " ")}. Check the database; no properties were changed.`, "schema");
-    const options = property[property.type]?.options?.map((option: Json) => ({ id: String(option.id), name: String(option.name) })) as Choice[] | undefined;
-    properties[field] = { id: String(property.id), type: String(property.type), ...(options ? { options } : {}) };
-  }
-  return properties;
-}
 
 /** The option for one status group: "RUSH Request" before "RUSH", and undefined when the database has neither. */
 export function statusOption(options: readonly Choice[] | undefined, group: keyof ReminderStatuses): string | undefined {
@@ -48,16 +29,34 @@ export function statusOption(options: readonly Choice[] | undefined, group: keyo
   return (matches.find((option) => / request$/i.test(option.name.trim())) ?? matches[0])?.name;
 }
 
-export function mapReminderSchema(source: Json, databaseId: string, previous?: ReminderSchema, listedName?: string): ReminderSchema {
-  const properties = mapFields(source, reminderFields, previous && sameId(previous.dataSourceId, source.id) ? previous.properties : undefined);
+/**
+ * The ordering database's layout as reminders need it, from Core's column check. A problem Core reports on a column reminders
+ * use stops them, in Core's words, as does Created or Reminder sent left unmatched. A problem only requests care about (a
+ * vendor option, say) does not. NORMAL Request and Incomplete Request are the options matched in Core's table, under their
+ * names in Notion now; RUSH and SLOW are found by name, since requests never write them.
+ */
+export function reminderSchemaFromColumns(check: NotionColumnsCheck, databaseId: string, listedName?: string): ReminderSchema {
+  const problems = columnMessages(check, Object.values(reminderColumns));
+  if (problems.length) throw new AppError(`${problems.join(" ")} Reminders do not run until it is fixed on the Connection tab.`, "schema");
+  const unmatched = reminderOnlyFields.filter((column) => !check.matches[column]).map(columnLabel);
+  if (unmatched.length) throw new AppError(`Match the ${unmatched.join(" and ")} column${unmatched.length > 1 ? "s" : ""} of the ordering database on the Connection tab. Reminders need ${unmatched.length > 1 ? "them" : "it"}, so they do not run without ${unmatched.length > 1 ? "them" : "it"}.`, "schema");
+  const properties = {} as Record<ReminderField, PropertyMapping>;
+  for (const [field, column] of Object.entries(reminderColumns) as [ReminderField, string][]) {
+    const property = matchedProperty(check, column);
+    if (!property) throw new AppError(`Match the ${columnLabel(column)} column of the ordering database on the Connection tab. Reminders need it, so they do not run without it.`, "schema");
+    properties[field] = property;
+  }
+  const status = properties.status;
+  const matchedName = (id: string) => status.options?.find((option) => option.id === status.matched?.[id])?.name;
   const labels = { incomplete: "Incomplete Request", normal: "NORMAL Request", rush: "RUSH Request", slow: "SLOW Request" } as const;
   const statuses = {} as Record<keyof ReminderStatuses, string>;
   for (const [group, label] of Object.entries(labels) as [keyof ReminderStatuses, string][]) {
-    const name = statusOption(properties.status.options, group);
+    const name = (group === "incomplete" || group === "normal" ? matchedName(group) : undefined) ?? statusOption(status.options, group);
     if (!name) throw new AppError(`Add or restore the "${label}" status in Notion. Reminders need it, so they do not run without it.`, "schema");
     statuses[group] = name;
   }
-  const name = (listedName || sourceTitle(source) || previous?.dataSourceName || "").trim().slice(0, 200);
+  const source = check.source as Json;
+  const name = (listedName || sourceTitle(source) || "").trim().slice(0, 200);
   return { dataSourceId: String(source.id), databaseId, ...(name ? { dataSourceName: name } : {}), properties, statuses };
 }
 
@@ -123,12 +122,15 @@ export class RemindersNotion {
     catch (error) { throw notionFailure(this.#notion, error) ?? error; }
   }
 
-  /** The ordering database's layout as reminders need it. */
-  async readReminderSchema(previous?: ReminderSchema): Promise<ReminderSchema> {
+  /**
+   * The ordering database's layout as reminders need it, from Core's column check (one request). `saved` gives the layouts
+   * Part Requests recorded before, for Core's first check, so a column renamed since then stays matched.
+   */
+  async readReminderSchema(saved?: () => Promise<SavedLayouts>): Promise<ReminderSchema> {
     const bound = await this.#call(0, () => this.#notion.binding(ordersBinding));
     if (!bound) throw new AppError("An Admin has not chosen the ordering database for Part Requests yet.", "notion_unbound");
-    const source = await this.#call(1, () => this.#notion.dataSource(ordersBinding));
-    return mapReminderSchema(source, bound.databaseId, previous, bound.name);
+    const check = await this.#call(1, () => checkOrdersColumns(this.#notion, bound, saved));
+    return reminderSchemaFromColumns(check, bound.databaseId, bound.name);
   }
 
   /**
