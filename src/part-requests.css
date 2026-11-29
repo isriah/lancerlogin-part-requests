@@ -25,6 +25,7 @@
 :where([data-module="part-requests"]) .pr-choice { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-min-block-size); margin: 0; font-weight: 500; cursor: pointer; }
 :where([data-module="part-requests"]) .pr-switch-field { gap: var(--space-1); }
 :where([data-module="part-requests"]) .pr-switch-field > .pr-choice { margin: 0; }
+:where([data-module="part-requests"]) .pr-pending { color: var(--ui-text-muted); font-weight: 400; }
 :where([data-module="part-requests"]) .pr-choice-group { display: grid; gap: var(--space-1); }
 :where([data-module="part-requests"]) .pr-replace { display: grid; gap: var(--space-3); }
 :where([data-module="part-requests"]) .pr-replace[hidden] { display: none; }
