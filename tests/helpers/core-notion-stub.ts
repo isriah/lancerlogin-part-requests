@@ -107,7 +107,7 @@ export type SavedColumns = { matches: ColumnMatches; decided?: readonly string[]
  * Core's column check for one binding over a data source as Notion returns it, without a request, as module-notion.ts does
  * it: the saved matches by property and option ID, or, while none are saved, the module's `known` IDs that the database still
  * has; then every column the Admin has not decided filled from its exact name (a title by being the database's only one),
- * with exact option names for options not chosen. Each problem carries its message, as from Core 2.1.0-beta.15.
+ * with exact option names for options not chosen. Each problem carries its message, as from Core 2.1.0-beta.16.
  */
 export function checkColumns(bindingId: string, source: Json, saved?: SavedColumns | ColumnMatches, known?: KnownColumns): { matches: ColumnMatches; problems: (ColumnProblem & { message: string })[]; messages: string[]; source: Json } {
   const columns = declaredColumns(bindingId);

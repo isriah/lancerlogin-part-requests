@@ -21,7 +21,7 @@ test("package.json, the manifest and plugin-release.json agree", () => {
   assert.equal(manifest.tablePrefix, pkg.lancerlogin.tablePrefix);
   assert.equal(pkg.name, `lancerlogin-module-${manifest.id}`);
   assert.equal(pkg.version, "1.5.1");
-  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.15 <3.0.0", "the first Core with column matching (services.notion.columns)");
+  assert.equal(pkg.lancerlogin.core, ">=2.1.0-beta.16 <3.0.0", "the first Core with column matching (services.notion.columns)");
   assert.equal(pkg.peerDependencies["@lancerlogin/module-sdk"], "^1.12.0", "services.notion, NotionBindingField, NotionCommentNameField, listNotionPeopleAccounts and declared Notion columns");
   assert.equal(release.core.tag, "v2.1.0-beta.14");
   assert.match(release.core.commit, /^[0-9a-f]{40}$/);

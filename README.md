@@ -2,7 +2,7 @@
 
 Students click a browser extension on a vendor's product page, review the details and create a request in the team's Notion ordering database. LancerLogin Core holds the Notion token, in its shared Notion connection. Students never sign in to LancerLogin.
 
-**Needs Core's Notion connection, people matching and column matching: LancerLogin Core 2.1.0-beta.15 / module SDK 1.12.0 or later** (on `main`; the released 1.5.x needs beta.14 / SDK 1.10.0, see the table). From 1.2.0 the plugin keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; the plugin names its `orders` binding, the ordering database an Admin chooses for it. An installation coming from 1.1 needs nothing done: see [Moving from 1.1](#moving-from-11).
+**Needs Core's Notion connection, people matching and column matching: LancerLogin Core 2.1.0-beta.16 / module SDK 1.12.0 or later** (on `main`; the released 1.5.x needs beta.14 / SDK 1.10.0, see the table). From 1.2.0 the plugin keeps no Notion token of its own. Core saves it in **Settings > Integrations > Notion** and sends every Notion request; the plugin names its `orders` binding, the ordering database an Admin chooses for it. An installation coming from 1.1 needs nothing done: see [Moving from 1.1](#moving-from-11).
 
 **Status: v1.5.1.** The backend and the Admin pages are built: pairing, the Notion connection, the device API, the request log, the recipient job, [stale-request reminders](#stale-request-reminders), Core's setup screen and **Settings > Modules > Part Requests**. Carts here means reading open orders and recording who built a cart. Filling store carts belongs to the extension.
 
