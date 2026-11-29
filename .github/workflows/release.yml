@@ -3,7 +3,7 @@ name: Release plugin
 # the notes in docs/releases/<tag>.md. A maintainer then publishes it with
 #   node scripts/plugin-release.mjs publish <tag> --publish
 # which rechecks everything and requires immutable releases, as LancerLogin Core's release publication does.
-# Nightly tags are created by nightly.yml and ignored here. The template repository itself never releases.
+# Any other v* tag fails check-tag and prepares nothing. The template repository itself never releases.
 on:
   push:
     tags: ["v*"]
@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   draft-release:
-    if: github.ref_type == 'tag' && !contains(github.ref_name, '-nightly.') && github.repository != 'isriah/lancerlogin-plugin-template'
+    if: github.ref_type == 'tag' && github.repository != 'isriah/lancerlogin-plugin-template'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -1,6 +1,6 @@
 name: Verify
 # Verifies this plugin commit composed into the LancerLogin Core commit pinned in .github/plugin-release.json.
-# Releases and nightly builds require a successful run of this workflow for their exact commit on main.
+# Releases require a successful run of this workflow for their exact commit on main.
 #
 # The pinned Core is the public isriah/LancerLogin repository and its official plugins are public, so no repository
 # secret is needed. Two optional secrets exist only for a Core pin that is private:
