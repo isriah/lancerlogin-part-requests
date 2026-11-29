@@ -5,16 +5,13 @@
 //   require-verify TAG       TAG's commit is on main and passed the Verify workflow for that exact commit
 //   draft TAG                create or refresh TAG's draft release from docs/releases/TAG.md (never a published one)
 //   publish TAG [--publish]  maintainer step: recheck everything, require immutable releases, then publish the draft
-//   nightly-plan             decide whether main has new verified commits for today's nightly (GITHUB_OUTPUT lines)
-//   nightly-publish TAG SHA  publish a testing-only nightly prerelease with generated notes
 //
 // GitHub access uses the GitHub CLI: GH_TOKEN in Actions, or the maintainer's existing login.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareVersions, nightlyBase, nightlyTag, releaseKind } from "./release-policy.mjs";
+import { compareVersions, releaseKind } from "./release-policy.mjs";
 import { readConfig } from "./verify-with-core.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -40,7 +37,6 @@ const output = (values) => { for (const [key, value] of Object.entries(values)) 
 
 function stableOrBeta(tag) {
   const kind = releaseKind(tag);
-  if (kind === "nightly") throw new Error(`${tag} is a nightly tag; nightly builds are published only by the nightly workflow`);
   if (kind !== "stable" && kind !== "beta") throw new Error(`${tag} is not a canonical vX.Y.Z or vX.Y.Z-beta.N tag`);
   return kind;
 }
@@ -146,52 +142,6 @@ export function publish(tag, { write = false } = {}) {
   return { ...plan, published: true, url: result.html_url };
 }
 
-/** Whether main has new verified commits for today's nightly. Never publishes. */
-export function nightlyPlan(now = new Date()) {
-  const sha = git("rev-parse", "HEAD");
-  const main = api("commits/main").sha;
-  if (main !== sha) return { publish: false, reason: `main moved to ${main} after checkout; the next run will consider it` };
-  const run = verifiedRun(sha);
-  if (!run) return { publish: false, reason: `main ${sha} has no successful Verify run yet` };
-  const tags = git("tag", "--list", "v*").split("\n").filter((tag) => releaseKind(tag));
-  const here = git("tag", "--points-at", sha).split("\n").filter((tag) => releaseKind(tag));
-  if (here.length) return { publish: false, reason: `main ${sha} is already released as ${here.join(", ")}; no new commits` };
-  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const tag = nightlyTag(nightlyBase(pkg.version, tags), now);
-  if (tags.includes(tag)) return { publish: false, reason: `${tag} already exists; one nightly is published per day` };
-  const previous = tags.sort((a, b) => compareVersions(b, a))[0] ?? "";
-  return { publish: true, tag, sha, previous, run: run.html_url };
-}
-
-/** Publish a testing-only nightly prerelease with generated notes. */
-export function nightlyPublish(tag, sha, { previous = "", runUrl = "" } = {}) {
-  if (releaseKind(tag) !== "nightly" || !commitPattern.test(sha)) throw new Error("A nightly tag and full commit SHA are required");
-  if (!verifiedRun(sha)) throw new Error(`${sha} has no successful Verify run on main`);
-  if (releaseFor(tag)) throw new Error(`${tag} already exists`);
-  const range = previous && releaseKind(previous) ? `${previous}..${sha}` : sha;
-  const commits = git("log", "--no-merges", "--max-count=200", "--format=- %s (%h)", range);
-  const notes = [
-    `> **Testing only.** This nightly build of the ${config.title} is for test installations. It is never offered to the Stable or Beta tracks. Select it only with \`npm run plugins:resolve -- --track nightly\` on an installation you can afford to repair.`,
-    "",
-    `Built automatically from \`main\` at \`${sha}\` after a successful Verify run${runUrl ? ` (${runUrl})` : ""}.`,
-    "",
-    previous ? `## Changes since ${previous}` : "## Changes",
-    "",
-    commits || "- No commits listed.",
-    "",
-  ].join("\n");
-  const directory = mkdtempSync(join(tmpdir(), "plugin-nightly-"));
-  try {
-    const file = join(directory, "notes.md"); writeFileSync(file, notes);
-    gh(["release", "create", tag, ...cliRepo, "--target", sha, "--prerelease", "--latest=false", "--title", `${config.title} ${tag} (nightly testing build)`, "--notes-file", file]);
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-  const result = releaseFor(tag);
-  if (result?.draft !== false || result.prerelease !== true) throw new Error(`${tag} did not publish as a prerelease; check it`);
-  if (api(`commits/${encodeURIComponent(tag)}`).sha !== sha) throw new Error(`${tag} does not point at ${sha}; check it`);
-  if (result.immutable !== true) throw new Error(`${tag} was published but is not immutable, so LancerLogin's plugins:resolve will ignore it. Enable immutable releases in the repository's Settings > General > Releases`);
-  return { tag, sha, url: result.html_url };
-}
-
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [command, ...args] = process.argv.slice(2);
@@ -199,9 +149,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     else if (command === "require-verify" && args.length === 1) output(requireVerify(args[0]));
     else if (command === "draft" && args.length === 1) output(draft(args[0]));
     else if (command === "publish" && (args.length === 1 || args.length === 2 && args[1] === "--publish")) console.log(JSON.stringify(publish(args[0], { write: args[1] === "--publish" }), null, 2));
-    else if (command === "nightly-plan" && args.length === 0) output(nightlyPlan());
-    else if (command === "nightly-publish" && args.length >= 2 && args.length <= 4) output(nightlyPublish(args[0], args[1], { previous: args[2] ?? "", runUrl: args[3] ?? "" }));
-    else throw new Error("Use check-tag TAG, require-verify TAG, draft TAG, publish TAG [--publish], nightly-plan or nightly-publish TAG SHA [PREVIOUS] [RUN_URL]");
+    else throw new Error("Use check-tag TAG, require-verify TAG, draft TAG or publish TAG [--publish]");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
