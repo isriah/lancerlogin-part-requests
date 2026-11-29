@@ -4,6 +4,16 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.6.0] - 2026-11-29
+
+Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`). [Release notes](docs/releases/v1.6.0.md).
+
+### Changed
+
+- The ordering database's columns are matched to Part Requests' needs in Core's table on the Connection tab, by Notion's IDs, so they can have any names; Core can create a missing column or option. Existing databases are matched by name or by the IDs Part Requests recorded, with nothing to do.
+- The Connection check and the Reminders check run by themselves once the columns they need are matched.
+- A problem with a matched column is reported in Core's words; one with Created or Reminder sent stops reminders only.
+
 ## [1.5.1] - 2026-11-28
 
 Requires LancerLogin Core `>=2.1.0-beta.14 <3.0.0` (module SDK `^1.10.0`). [Release notes](docs/releases/v1.5.1.md).
