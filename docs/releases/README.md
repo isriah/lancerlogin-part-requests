@@ -4,6 +4,7 @@ Every stable or beta release tag has a matching `vX.Y.Z.md` or `vX.Y.Z-beta.N.md
 
 List each release below as `- [vX.Y.Z](vX.Y.Z.md) - one-line summary`.
 
+- [v1.6.0](v1.6.0.md) - The ordering database's columns are matched in Core's table instead of needing exact names.
 - [v1.5.1](v1.5.1.md) - The reminders and Carts switches say whether they are on or off.
 - [v1.5.0](v1.5.0.md) - Reminders use Core's people matching; the plugin's own People database setting is removed.
 - [v1.4.0](v1.4.0.md) - Admins can choose the name Notion shows on reminder comments.
