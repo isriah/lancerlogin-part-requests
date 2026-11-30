@@ -694,6 +694,23 @@ test("without Core's connection or the orders binding, the run fails and says wh
   assert.deepEqual((await drain()).at(-1), { failed: "notion_unbound" });
 });
 
+test("send now again in the same millisecond a run ended starts a new run", async (t) => {
+  await setUp();
+  notion.rows = [{ id: id(1), description: "Same instant", people: [memberPerson], createdMs: old() }];
+  // A frozen clock: the request, the failed run and the second request all share one millisecond.
+  const instant = Date.now();
+  t.mock.method(Date, "now", () => instant);
+  h.core.state.connection!.enabled = false;
+  const first = await sendNow();
+  assert.deepEqual((await drain()).at(-1), { failed: "notion_not_connected" });
+  h.core.state.connection!.enabled = true;
+  h.core.state.bindings.delete("orders");
+  const second = await sendNow();
+  assert.notEqual(second, first);
+  assert.deepEqual(runs().map((run) => [run.run_key, run.state]).sort(), [[first, "failed"], [second, "schema"]].sort());
+  assert.deepEqual((await drain()).at(-1), { failed: "notion_unbound" });
+});
+
 test("Core pointing orders at another database stops the run until the layout is checked again", async () => {
   await setUp();
   notion.rows = [{ id: id(1), description: "Moved", people: [memberPerson], createdMs: old() }];
