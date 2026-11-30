@@ -184,7 +184,9 @@ async function runNow(db: Database, actor: string, now: number) {
   const config = targetVerified(settings) ? runConfig(settings) : undefined;
   if (!config) return refuse(409, "target_unverified", "Check the ordering database for reminders first.");
   if (active) return refuse(409, "run_active", "A reminder run is already in progress. Wait for it to finish.");
-  const runKey = `manual:${now}`;
+  // The time alone is not a key: a run that ended in the millisecond it was asked for would have this one's, and the insert below
+  // skips a key that exists, so the answer would name a run that never starts.
+  const runKey = `manual:${now}:${crypto.randomUUID().slice(0, 8)}`;
   // The write also pokes Core's scheduler, so the run starts within seconds.
   await db.batch([insertRun(db, runKey, "manual", config, now), audit(db, actor, "part_requests.reminders_run_requested", now)]);
   return json({ runKey }, 202);
