@@ -4,6 +4,14 @@ All notable changes to this plugin. Versions follow LancerLogin's release rules:
 
 Add a `## [X.Y.Z] - YYYY-MM-DD` entry above older entries for each stable or beta release.
 
+## [1.6.1] - 2026-12-29
+
+Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`), as 1.6.0. [Release notes](docs/releases/v1.6.1.md). No migration.
+
+### Fixed
+
+- Every manual reminder run has its own key. A run asked for in the same millisecond as an earlier one was accepted but never started.
+
 ## [1.6.0] - 2026-11-29
 
 Requires LancerLogin Core `>=2.1.0-beta.16 <3.0.0` (module SDK `^1.12.0`). [Release notes](docs/releases/v1.6.0.md).
